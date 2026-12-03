@@ -65,31 +65,53 @@ def get_pexels_image(query, video_type):
 
 
 def text_to_speech(text, output_path):
-    """Converts text to speech using edge-tts with a natural male voice."""
+    """Converts text to speech using edge-tts with robust retry logic and a fallback voice."""
     print(f"🎤 Converting script to a natural male voice...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
     
-    # 👇 CHANGE YOUR VOICE HERE 👇
-    voice = "en-US-AndrewNeural" 
-    # Other good options: "en-US-GuyNeural", "en-GB-RyanNeural", "hi-IN-MadhurNeural"
+    # 👇 Primary and Fallback voices
+    primary_voice = "en-US-AndrewNeural" 
+    fallback_voice = "en-US-GuyNeural" 
 
-    async def _generate_audio():
-        communicate = edge_tts.Communicate(text, voice)
+    async def _generate_audio(voice_name):
+        communicate = edge_tts.Communicate(text, voice_name)
         await communicate.save(temp_mp3_path)
 
+    # 👈 Retry Loop (Tries up to 5 times with exponential backoff)
+    for attempt in range(5):
+        try:
+            # Try primary voice first
+            asyncio.run(_generate_audio(primary_voice))
+            break # If successful, break out of the loop
+            
+        except Exception as e:
+            print(f"⚠️ TTS Attempt {attempt + 1} failed with primary voice: {e}")
+            
+            # If primary fails on the last try, switch to fallback voice
+            if attempt == 4:
+                print(f"🔄 Switching to fallback voice: {fallback_voice}")
+                try:
+                    asyncio.run(_generate_audio(fallback_voice))
+                    break
+                except Exception as e2:
+                    print(f"❌ Fallback voice also failed: {e2}")
+                    raise e2
+            
+            # Wait a bit before trying again (exponential backoff)
+            wait_time = (2 ** attempt) + (random.uniform(0, 1))
+            print(f"⏳ Waiting {wait_time:.1f}s before retrying...")
+            time.sleep(wait_time)
+
     try:
-        asyncio.run(_generate_audio())
-        
         # Convert to WAV for MoviePy compatibility
         audio = AudioSegment.from_mp3(temp_mp3_path)
         audio.export(wav_path, format="wav", codec="pcm_s16le")
         os.remove(temp_mp3_path)
-        
-        print(f"✅ Speech generated successfully with voice: {voice}!")
+        print(f"✅ Speech generated successfully!")
         return Path(wav_path)
     except Exception as e:
-        print(f"❌ ERROR: Failed to generate speech with edge-tts: {e}")
+        print(f"❌ ERROR: Failed to process audio file: {e}")
         if os.path.exists(temp_mp3_path): 
             os.remove(temp_mp3_path)
         raise
@@ -247,7 +269,7 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
             draw.text((x, y_text), line, font=content_font, fill=(230, 230, 230))
             y_text += line_height
 
-        # 👈 FIX: Footer text (AI for Developers) has been completely removed here.
+        # 👈 Footer text removed
 
     file_prefix = "thumbnail" if is_thumbnail else f"slide_{slide_number:02d}"
     path = output_dir / f"{file_prefix}.png"
@@ -267,11 +289,11 @@ def create_video(slide_paths, audio_paths, output_path, video_type):
             audio_clip = AudioFileClip(str(audio_path))
             duration = audio_clip.duration + 0.5
             
-            # 👈 FIX: Added the slow "Ken Burns" zoom effect
+            # 👈 Ken Burns zoom effect
             img_clip = (
                 ImageClip(img_path)
-                .resize(lambda t: 1 + 0.05 * t)  # Slowly zooms in by 5% over time
-                .set_position(('center', 'center')) # Keeps the image centered
+                .resize(lambda t: 1 + 0.05 * t)  
+                .set_position(('center', 'center')) 
                 .set_duration(duration)
                 .set_audio(audio_clip)
                 .fadein(0.5)
