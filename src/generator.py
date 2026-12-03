@@ -37,31 +37,30 @@ def get_pexels_image(query, video_type):
 
     orientation = 'horizontal' if video_type == 'long' else 'vertical'
     
-    # 👈 FIX: Simplify the search query to get actual results
-    search_term = query.split()[0] if query else "story"
-    if search_term.lower() in ["the", "a", "an"]:
-         search_term = query.split()[1] if len(query.split()) > 1 else "story"
+    # 👈 FIX: Try the exact title, then a shorter version, then fallback to "story" so it NEVER goes black
+    search_terms = [query, " ".join(query.split()[:2]), "story", "funny", "abstract"]
 
-    try:
-        params = {
-            "key": pixabay_api_key,
-            "q": search_term,  
-            "image_type": "photo",
-            "orientation": orientation,
-            "per_page": 3,
-            "safesearch": "true"
-        }
-        response = requests.get("https://pixabay.com/api/", params=params, timeout=15)
-        response.raise_for_status()
-        data = response.json()
-        
-        if data.get('hits') and len(data['hits']) > 0:
-            image_url = data['hits'][0]['largeImageURL']
-            image_response = requests.get(image_url, timeout=15)
-            image_response.raise_for_status()
-            return Image.open(BytesIO(image_response.content)).convert("RGBA")
-    except Exception as e:
-        print(f"❌ Error fetching Pixabay image: {e}")
+    for term in search_terms:
+        if not term.strip(): continue
+        try:
+            params = {
+                "key": pixabay_api_key,
+                "q": term,
+                "image_type": "photo",
+                "orientation": orientation,
+                "per_page": 1,
+                "safesearch": "true"
+            }
+            response = requests.get("https://pixabay.com/api/", params=params, timeout=10)
+            data = response.json()
+            
+            if data.get('hits') and len(data['hits']) > 0:
+                image_url = data['hits'][0]['largeImageURL']
+                image_response = requests.get(image_url, timeout=10)
+                return Image.open(BytesIO(image_response.content)).convert("RGBA")
+        except Exception:
+            pass # Move to the next search term if it fails
+            
     return None
 
 
@@ -71,7 +70,9 @@ def text_to_speech(text, output_path):
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
     
+    # 👇 CHANGE YOUR VOICE HERE 👇
     voice = "en-US-AndrewNeural" 
+    # Other good options: "en-US-GuyNeural", "en-GB-RyanNeural", "hi-IN-MadhurNeural"
 
     async def _generate_audio():
         communicate = edge_tts.Communicate(text, voice)
@@ -79,26 +80,65 @@ def text_to_speech(text, output_path):
 
     try:
         asyncio.run(_generate_audio())
+        
+        # Convert to WAV for MoviePy compatibility
         audio = AudioSegment.from_mp3(temp_mp3_path)
         audio.export(wav_path, format="wav", codec="pcm_s16le")
         os.remove(temp_mp3_path)
-        print(f"✅ Speech generated!")
+        
+        print(f"✅ Speech generated successfully with voice: {voice}!")
         return Path(wav_path)
     except Exception as e:
-        print(f"❌ ERROR: Failed to generate speech: {e}")
-        if os.path.exists(temp_mp3_path): os.remove(temp_mp3_path)
+        print(f"❌ ERROR: Failed to generate speech with edge-tts: {e}")
+        if os.path.exists(temp_mp3_path): 
+            os.remove(temp_mp3_path)
+        raise
+
+
+def generate_curriculum(previous_titles=None):
+    """Generates the entire course curriculum using Gemini. (Kept for backwards compatibility)"""
+    print("🤖 No content plan found. Generating a new curriculum from scratch...")
+    try:
+        client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+
+        history = ""
+        if previous_titles:
+            formatted = "\n".join([f"{i+1}. {t}" for i, t in enumerate(previous_titles)])
+            history = f"The following lessons have already been created:\n{formatted}\n\nPlease continue from where this series left off.\n"
+
+        prompt = f"""
+        You are an expert AI educator. Generate a curriculum for a YouTube series called 'AI for Developers by {YOUR_NAME}'.
+        {history}
+        The style must be: 'Assume the viewer is a beginner or non-technical person starting their journey into AI as a developer.
+        Use simple real-world analogies, relatable examples, and then connect to technical concepts.'
+
+        Respond with ONLY a valid JSON object. The object must contain a key "lessons" which is a list of 20 lesson objects.
+        Each lesson object must have these keys: "chapter", "part", "title", "status" (defaulted to "pending"), and "youtube_id" (defaulted to null).
+        """
+        response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
+        json_string = response.text.strip().replace("```json", "").replace("```", "")
+        curriculum = json.loads(json_string)
+        print("✅ New curriculum generated successfully!")
+        return curriculum
+    except Exception as e:
+        print(f"❌ CRITICAL ERROR: Failed to generate curriculum. {e}")
         raise
 
 
 def generate_lesson_content(lesson_title):
     """Reads custom script from my_script.txt and formats it for the video pipeline."""
-    print(f"📖 Reading custom script from my_script.txt...")
+    print(f"📖 Reading custom script from my_script.txt for: '{lesson_title}'...")
     try:
         script_file = Path("my_script.txt")
+        if not script_file.exists():
+            raise FileNotFoundError("my_script.txt not found. Please create it in the main repository folder.")
+
         with open(script_file, "r", encoding="utf-8") as f:
             raw_text = f.read().strip()
 
+        # Split into slides by double line breaks
         blocks = [b.strip() for b in raw_text.split("\n\n") if b.strip()]
+        
         slides = []
         for block in blocks:
             lines = block.split("\n")
@@ -106,8 +146,10 @@ def generate_lesson_content(lesson_title):
             content = " ".join([l.strip() for l in lines[1:]]) if len(lines) > 1 else " " 
             slides.append({"title": title, "content": content})
 
+        # Create a short form highlight (using the first slide's content)
         short_highlight = slides[0]["content"][:200] + "..." if slides else "Check out the full video!"
 
+        print("✅ Custom script loaded successfully.")
         return {
             "long_form_slides": slides,
             "short_form_highlight": short_highlight,
@@ -119,7 +161,7 @@ def generate_lesson_content(lesson_title):
 
 
 def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title=None, slide_number=0, total_slides=0):
-    """Generates a single professional slide."""
+    """Generates a single professional slide with corrected alignment."""
     output_dir.mkdir(exist_ok=True, parents=True)
     is_thumbnail = thumbnail_title is not None
 
@@ -136,6 +178,7 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
     if is_thumbnail and video_type == 'long':
         w, h = final_bg.size
         if h > w:
+            print("⚠️ Detected vertical thumbnail for long video. Rotating and resizing to 1920x1080...")
             final_bg = final_bg.transpose(Image.ROTATE_270).resize((1920, 1080))
 
     draw = ImageDraw.Draw(final_bg)
@@ -204,7 +247,7 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
             draw.text((x, y_text), line, font=content_font, fill=(230, 230, 230))
             y_text += line_height
 
-        # 👈 FIX: Removed the "AI for Developers" footer entirely!
+        # 👈 FIX: Footer text (AI for Developers) has been completely removed here.
 
     file_prefix = "thumbnail" if is_thumbnail else f"slide_{slide_number:02d}"
     path = output_dir / f"{file_prefix}.png"
@@ -213,17 +256,22 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
 
 
 def create_video(slide_paths, audio_paths, output_path, video_type):
+    """Creates a final video from slides and per-slide audio clips with optional background music."""
     print(f"🎬 Creating {video_type} video...")
     try:
+        if not slide_paths or not audio_paths or len(slide_paths) != len(audio_paths):
+            raise ValueError("Mismatch between slides and audio clips, or no slides provided.")
+
         image_clips = []
         for i, (img_path, audio_path) in enumerate(zip(slide_paths, audio_paths)):
             audio_clip = AudioFileClip(str(audio_path))
             duration = audio_clip.duration + 0.5
             
+            # 👈 FIX: Added the slow "Ken Burns" zoom effect
             img_clip = (
                 ImageClip(img_path)
-                .resize(lambda t: 1 + 0.05 * t) 
-                .set_position(('center', 'center')) 
+                .resize(lambda t: 1 + 0.05 * t)  # Slowly zooms in by 5% over time
+                .set_position(('center', 'center')) # Keeps the image centered
                 .set_duration(duration)
                 .set_audio(audio_clip)
                 .fadein(0.5)
@@ -234,6 +282,7 @@ def create_video(slide_paths, audio_paths, output_path, video_type):
         final_video = concatenate_videoclips(image_clips, method="compose")
 
         if BACKGROUND_MUSIC_PATH.exists():
+            print("🎵 Adding background music...")
             bg_music = AudioFileClip(str(BACKGROUND_MUSIC_PATH)).volumex(0.05)
             if bg_music.duration < final_video.duration:
                 bg_music = bg_music.fx(vfx.loop, duration=final_video.duration)
