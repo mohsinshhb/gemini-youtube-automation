@@ -39,7 +39,7 @@ def get_pexels_image(query, video_type):
     try:
         params = {
             "key": pixabay_api_key,
-            "q": f"abstract {query}",
+            "q": query,
             "image_type": "photo",
             "orientation": orientation,
             "per_page": 3,
