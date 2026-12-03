@@ -11,8 +11,7 @@ from src.generator import (
     generate_lesson_content,
     text_to_speech,
     generate_visuals,
-    create_video,
-    YOUR_NAME
+    create_video
 )
 from src.uploader import upload_to_youtube
 
@@ -22,163 +21,80 @@ LESSONS_PER_RUN = 1
 
 def get_content_plan():
     if not CONTENT_PLAN_FILE.exists():
-        print("📄 content_plan.json not found. Generating new plan...")
         new_plan = generate_curriculum()
-        with open(CONTENT_PLAN_FILE, 'w') as f:
-            json.dump(new_plan, f, indent=2)
-        print(f"✅ New curriculum saved to {CONTENT_PLAN_FILE}")
+        with open(CONTENT_PLAN_FILE, 'w') as f: json.dump(new_plan, f, indent=2)
         return new_plan
     else:
-        try:
-            with open(CONTENT_PLAN_FILE, 'r') as f:
-                plan = json.load(f)
-            if not plan.get("lessons") or not isinstance(plan["lessons"], list):
-                raise ValueError("⚠️ Invalid or empty lesson plan detected.")
-            return plan
-        except Exception as e:
-            print(f"❌ ERROR loading existing plan: {e}. Regenerating...")
-            new_plan = generate_curriculum()
-            with open(CONTENT_PLAN_FILE, 'w') as f:
-                json.dump(new_plan, f, indent=2)
-            return new_plan
-
+        with open(CONTENT_PLAN_FILE, 'r') as f: return json.load(f)
 
 def update_content_plan(plan):
-    with open(CONTENT_PLAN_FILE, 'w') as f:
-        json.dump(plan, f, indent=2)
-
+    with open(CONTENT_PLAN_FILE, 'w') as f: json.dump(plan, f, indent=2)
 
 def produce_lesson_videos(lesson):
-    print(f"\n▶️ Starting production for Story: '{lesson['title']}'")
-    chapter_safe = re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')
-    part_safe = re.sub(r'[^\w]', '_', str(lesson['part'])).strip('_')
-    unique_id = f"{datetime.datetime.now().strftime('%Y%m%d')}_{chapter_safe}_{part_safe}"
-
+    print(f"\n▶️ Starting production for: '{lesson['title']}'")
+    unique_id = f"{datetime.datetime.now().strftime('%Y%m%d')}_{re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')}"
+    
+    # 1. Read script and generate AI Metadata (Title, Desc, Hashtags)
     lesson_content = generate_lesson_content(lesson['title'])
-
-    print("\n--- Producing Long-Form Video ---")
-
-    # 👈 FIX: Removed the AI Intro and Outro slides. Just use the story slides.
+    
+    # 2. Generate Audio
+    print("\n--- Producing Audio ---")
     all_slides = lesson_content['long_form_slides']
-
-    # 👈 FIX: Removed the "Hello and welcome to AI for Developers" voice intro. 
-    # It now just reads your story.
-    slide_scripts = [s['content'] for s in lesson_content['long_form_slides']]
-
+    slide_scripts = [s['content'] for s in all_slides]
     slide_audio_paths = []
     for i, script in enumerate(slide_scripts):
-        audio_path = OUTPUT_DIR / f"audio_slide_{i+1}_{unique_id}.mp3"
-        wav_path = text_to_speech(script, audio_path)
+        wav_path = text_to_speech(script, OUTPUT_DIR / f"audio_{i}_{unique_id}.mp3")
         slide_audio_paths.append(wav_path)
-    print(f"🎧 Total slide audios: {len(slide_audio_paths)}")
 
-    slide_dir = OUTPUT_DIR / f"slides_long_{unique_id}"
-    slide_paths = []
-    for i, slide in enumerate(all_slides):
-        path = generate_visuals(
-            output_dir=slide_dir,
-            video_type='long',
-            slide_content=slide,
-            slide_number=i + 1,
-            total_slides=len(all_slides)
-        )
-        slide_paths.append(path)
+    # 3. Generate Visuals (Slides)
+    slide_dir = OUTPUT_DIR / f"slides_{unique_id}"
+    slide_paths = [generate_visuals(slide_dir, 'long', s, slide_number=i+1, total_slides=len(all_slides)) for i, s in enumerate(all_slides)]
 
-    long_video_path = OUTPUT_DIR / f"long_video_{unique_id}.mp4"
-    print(f"🎥 Creating long-form video at: {long_video_path}")
-    create_video(slide_paths, slide_audio_paths, long_video_path, 'long')
+    # 4. Create Long Video with Captions
+    long_video_path = OUTPUT_DIR / f"long_{unique_id}.mp4"
+    create_video(slide_paths, slide_audio_paths, long_video_path, 'long', slide_scripts)
+    long_thumb_path = generate_visuals(OUTPUT_DIR, 'long', thumbnail_title=lesson_content['video_title'])
 
-    long_thumb_path = generate_visuals(
-        output_dir=OUTPUT_DIR,
-        video_type='long',
-        thumbnail_title=lesson['title']
-    )
-
+    # 5. Create Short Video with Captions
     print("\n--- Producing Short Video ---")
-    short_script = (f"{lesson_content['short_form_highlight']}\n\n"
-    f"Link to the full story is in the description below.")
-    short_audio_mp3_path = OUTPUT_DIR / f"short_audio_{unique_id}.mp3"
-    short_audio_path = text_to_speech(short_script, short_audio_mp3_path)
+    short_script = f"{lesson_content['short_form_highlight']}\n\nLink in description!"
+    short_audio_path = text_to_speech(short_script, OUTPUT_DIR / f"short_audio_{unique_id}.mp3")
+    short_slide_path = generate_visuals(OUTPUT_DIR / f"slides_short_{unique_id}", 'short', {"title": "Story Time!", "content": lesson_content['short_form_highlight']}, slide_number=1, total_slides=1)
+    short_video_path = OUTPUT_DIR / f"short_{unique_id}.mp4"
+    create_video([short_slide_path], [short_audio_path], short_video_path, 'short', [short_script])
+    short_thumb_path = generate_visuals(OUTPUT_DIR, 'short', thumbnail_title=lesson_content['video_title'])
 
-    short_slide_dir = OUTPUT_DIR / f"slides_short_{unique_id}"
-    # 👈 FIX: Changed "Quick Tip!" to your Story Title
-    short_slide_content = {
-        "title": lesson['title'],
-        "content": f"{lesson_content['short_form_highlight']}\n\n#Story #Funny"
-    }
-    short_slide_path = generate_visuals(
-        output_dir=short_slide_dir,
-        video_type='short',
-        slide_content=short_slide_content,
-        slide_number=1,
-        total_slides=1
-    )
-
-    short_video_path = OUTPUT_DIR / f"short_video_{unique_id}.mp4"
-    print(f"🎥 Creating short video at: {short_video_path}")
-    create_video([short_slide_path], [short_audio_path], short_video_path, 'short')
-
-    short_thumb_path = generate_visuals(
-        output_dir=OUTPUT_DIR,
-        video_type='short',
-        thumbnail_title=lesson['title']
-    )
-
+    # 6. Upload to YouTube using AI-Generated Metadata
     print("\n📤 Uploading to YouTube...")
-    hashtags = lesson_content.get("hashtags", "#Story #Funny")
-    
-    # 👈 FIX: Changed the YouTube description to fit a story channel
-    long_desc = f"Story time!\n\n{hashtags}"
-    long_tags = "story, funny, comedy, shorts, " + lesson['title'].replace(" ", ", ")
+    ai_title = lesson_content['video_title']
+    ai_desc = f"{lesson_content['description']}\n\n{lesson_content['hashtags']}"
+    ai_tags = lesson_content['hashtags'].replace("#", "").replace(" ", ",") + ",story,funny"
 
-    long_video_id = upload_to_youtube(
-        long_video_path,
-        lesson['title'],
-        long_desc,
-        long_tags,
-        long_thumb_path
-    )
+    long_video_id = upload_to_youtube(long_video_path, ai_title, ai_desc, ai_tags, long_thumb_path)
 
     if long_video_id:
         print("⏳ Waiting 30 seconds before uploading the short...")
         time.sleep(30)
-        short_title = f"{lesson['title']} #Shorts"
-        short_desc = (f"{lesson_content['short_form_highlight']}\n\n"
-                      f"Watch the full story here: https://www.youtube.com/watch?v={long_video_id}\n\n"
-                      f"{hashtags}")
-        upload_to_youtube(
-            short_video_path,
-            short_title.strip(),
-            short_desc,
-            "story,shorts,funny",
-            short_thumb_path
-        )
+        short_title = f"{ai_title} #Shorts"
+        short_desc = f"{lesson_content['description']}\n\nWatch the full story: https://www.youtube.com/watch?v={long_video_id}\n\n{lesson_content['hashtags']}"
+        
+        upload_to_youtube(short_video_path, short_title.strip(), short_desc, ai_tags, short_thumb_path)
         return long_video_id
     return None
 
-
 def main():
-    print("🚀 Starting Autonomous Story Generator")
-    print(f"📁 Current working dir: {os.getcwd()}")
-    print(f"📁 OUTPUT_DIR: {OUTPUT_DIR.resolve()}")
-
+    print("🚀 Starting Story Generator")
     try:
         OUTPUT_DIR.mkdir(exist_ok=True)
         plan = get_content_plan()
         pending = [(i, lesson) for i, lesson in enumerate(plan['lessons']) if lesson['status'] == 'pending']
 
         if not pending:
-            print("🎉 All stories produced! Generating new content plan...")
-            previous_titles = [lesson['title'] for lesson in plan['lessons']]
-            new_plan = generate_curriculum(previous_titles=previous_titles)
-            update_content_plan(new_plan)
-            plan = new_plan
-            pending = [(i, lesson) for i, lesson in enumerate(new_plan['lessons']) if lesson['status'] == 'pending']
-            if not pending:
-                print("⚠️ Curriculum generated but no valid lessons found.")
-                return
+            print("🎉 All stories produced! Resetting plan...")
+            plan['lessons'][0]['status'] = 'pending'
+            update_content_plan(plan)
+            pending = [(0, plan['lessons'][0])]
 
-        failed_lessons = []
         for lesson_index, lesson in pending[:LESSONS_PER_RUN]:
             try:
                 video_id = produce_lesson_videos(lesson)
@@ -187,34 +103,20 @@ def main():
                         if original_lesson['title'].strip().lower() == lesson['title'].strip().lower():
                             original_lesson['status'] = 'complete'
                             original_lesson['youtube_id'] = video_id
-                            print(f"✅ Completed story: {lesson['title']}")
                             break
-                else:
-                    print(f"❌ Upload failed (no video ID returned): {lesson['title']}")
-                    failed_lessons.append(lesson['title'])
             except Exception as e:
-                print(f"❌ Failed producing story: {lesson['title']}")
                 traceback.print_exc()
-                failed_lessons.append(lesson['title'])
             finally:
                 update_content_plan(plan)
                 print("📦 Content plan saved.")
 
-        if failed_lessons:
-            print(f"\n❌ PIPELINE FAILED — {len(failed_lessons)} lesson(s) did not complete:")
-            sys.exit(1)
-
     except Exception as e:
-        print("❌ Critical error in main()")
         traceback.print_exc()
         sys.exit(1)
 
-    try:
-        for file in OUTPUT_DIR.glob("*.wav"):
-            file.unlink()
-            print(f"🧹 Deleted: {file}")
-    except Exception as e:
-        print(f"⚠️ Could not clean up .wav files: {e}")
+    # Cleanup
+    for file in OUTPUT_DIR.glob("*.wav"):
+        file.unlink()
 
 if __name__ == "__main__":
     main()
