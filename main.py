@@ -7,7 +7,6 @@ import time
 import traceback
 from pathlib import Path
 from src.generator import (
-    generate_curriculum,
     generate_lesson_content,
     text_to_speech,
     generate_visuals,
@@ -21,19 +20,34 @@ LESSONS_PER_RUN = 1
 
 def get_content_plan():
     if not CONTENT_PLAN_FILE.exists():
-        new_plan = generate_curriculum()
-        with open(CONTENT_PLAN_FILE, 'w') as f: json.dump(new_plan, f, indent=2)
+        # If the plan is missing, create a default one so it doesn't crash
+        print("📄 content_plan.json not found. Creating a default plan...")
+        new_plan = {
+            "lessons": [
+                {
+                    "chapter": 1,
+                    "part": 1,
+                    "title": "My Custom Story",
+                    "status": "pending",
+                    "youtube_id": None
+                }
+            ]
+        }
+        with open(CONTENT_PLAN_FILE, 'w') as f: 
+            json.dump(new_plan, f, indent=2)
         return new_plan
     else:
-        with open(CONTENT_PLAN_FILE, 'r') as f: return json.load(f)
+        with open(CONTENT_PLAN_FILE, 'r') as f: 
+            return json.load(f)
 
 def update_content_plan(plan):
-    with open(CONTENT_PLAN_FILE, 'w') as f: json.dump(plan, f, indent=2)
+    with open(CONTENT_PLAN_FILE, 'w') as f: 
+        json.dump(plan, f, indent=2)
 
 def produce_lesson_videos(lesson):
     print(f"\n▶️ Starting production for: '{lesson['title']}'")
     
-    # 👈 FIX: Moved the regex outside the f-string to prevent the backslash error
+    # Moved the regex outside the f-string to prevent the backslash error
     date_str = datetime.datetime.now().strftime('%Y%m%d')
     chapter_str = re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')
     unique_id = f"{date_str}_{chapter_str}"
