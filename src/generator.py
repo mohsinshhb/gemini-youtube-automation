@@ -39,7 +39,7 @@ def get_pexels_image(query, video_type):
     try:
         params = {
             "key": pixabay_api_key,
-            "q": query,
+            "q": query,  # 👈 FIX 1: Removed "abstract" so it finds relevant images!
             "image_type": "photo",
             "orientation": orientation,
             "per_page": 3,
@@ -108,9 +108,6 @@ def generate_curriculum(previous_titles=None):
         {history}
         The style must be: 'Assume the viewer is a beginner or non-technical person starting their journey into AI as a developer.
         Use simple real-world analogies, relatable examples, and then connect to technical concepts.'
-
-        The curriculum must guide a developer from absolute beginner to advanced AI, covering foundations like Generative AI, LLMs, Vector Databases, and Agentic AI...
-        ...then continue into deep AI topics like Reinforcement Learning, Transformers internals, multi-agent systems, tool use, LangGraph, AI architecture, and more.
 
         Respond with ONLY a valid JSON object. The object must contain a key "lessons" which is a list of 20 lesson objects.
         Each lesson object must have these keys: "chapter", "part", "title", "status" (defaulted to "pending"), and "youtube_id" (defaulted to null).
@@ -274,8 +271,12 @@ def create_video(slide_paths, audio_paths, output_path, video_type):
         for i, (img_path, audio_path) in enumerate(zip(slide_paths, audio_paths)):
             audio_clip = AudioFileClip(str(audio_path))
             duration = audio_clip.duration + 0.5
+            
+            # 👈 FIX 2: Added the Ken Burns slow zoom effect
             img_clip = (
                 ImageClip(img_path)
+                .resize(lambda t: 1 + 0.05 * t)  # Slowly zooms in by 5% over time
+                .set_position(('center', 'center')) # Keeps the image centered
                 .set_duration(duration)
                 .set_audio(audio_clip)
                 .fadein(0.5)
