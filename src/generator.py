@@ -37,7 +37,7 @@ def get_pexels_image(query, video_type):
 
     orientation = 'horizontal' if video_type == 'long' else 'vertical'
     
-    # 👈 FIX: Try the exact title, then a shorter version, then fallback to "story" so it NEVER goes black
+    # Try the exact title, then a shorter version, then fallback to "story" so it NEVER goes black
     search_terms = [query, " ".join(query.split()[:2]), "story", "funny", "abstract"]
 
     for term in search_terms:
@@ -70,7 +70,7 @@ def text_to_speech(text, output_path):
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
     
-    # 👇 Primary and Fallback voices
+    # Primary and Fallback voices
     primary_voice = "en-US-AndrewNeural" 
     fallback_voice = "en-US-GuyNeural" 
 
@@ -78,7 +78,7 @@ def text_to_speech(text, output_path):
         communicate = edge_tts.Communicate(text, voice_name)
         await communicate.save(temp_mp3_path)
 
-    # 👈 Retry Loop (Tries up to 5 times with exponential backoff)
+    # Retry Loop (Tries up to 5 times with exponential backoff)
     for attempt in range(5):
         try:
             # Try primary voice first
@@ -98,7 +98,7 @@ def text_to_speech(text, output_path):
                     print(f"❌ Fallback voice also failed: {e2}")
                     raise e2
             
-            # Wait a bit before trying again (exponential backoff)
+            # Wait a bit before trying again
             wait_time = (2 ** attempt) + (random.uniform(0, 1))
             print(f"⏳ Waiting {wait_time:.1f}s before retrying...")
             time.sleep(wait_time)
@@ -269,8 +269,6 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
             draw.text((x, y_text), line, font=content_font, fill=(230, 230, 230))
             y_text += line_height
 
-        # 👈 Footer text removed
-
     file_prefix = "thumbnail" if is_thumbnail else f"slide_{slide_number:02d}"
     path = output_dir / f"{file_prefix}.png"
     final_bg.save(path)
@@ -289,11 +287,9 @@ def create_video(slide_paths, audio_paths, output_path, video_type):
             audio_clip = AudioFileClip(str(audio_path))
             duration = audio_clip.duration + 0.5
             
-            # 👈 Ken Burns zoom effect
+            # 👈 Static images (No zoom, but keeps the smooth fade)
             img_clip = (
                 ImageClip(img_path)
-                .resize(lambda t: 1 + 0.05 * t)  
-                .set_position(('center', 'center')) 
                 .set_duration(duration)
                 .set_audio(audio_clip)
                 .fadein(0.5)
