@@ -1,15 +1,15 @@
 # FILE: src/generator.py
-# FINAL, CLEAN VERSION: Compatible with per-slide audio sync, dynamic slides, and GitHub Actions.
+# FINAL, CLEAN VERSION: Custom Script-to-Video with Edge-TTS natural male voice.
 
 import os
 import json
 import time
 import random
 import requests
+import asyncio
+import edge_tts
 from io import BytesIO
 from google import genai
-from gtts import gTTS
-from gtts.tts import gTTSError
 from moviepy.editor import AudioFileClip, ImageClip, CompositeAudioClip, concatenate_videoclips, vfx
 from moviepy.config import change_settings
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -22,13 +22,6 @@ FONT_FILE = ASSETS_PATH / "fonts/arial.ttf"
 BACKGROUND_MUSIC_PATH = ASSETS_PATH / "music/bg_music.mp3"
 FALLBACK_THUMBNAIL_FONT = ImageFont.load_default()
 YOUR_NAME = "Chaitanya"
-
-# Google's TTS endpoint throttles bursts from shared CI IPs. When it does, it answers
-# 200 OK with no audio stream, which gTTS surfaces as "Probable cause: Unknown".
-TTS_MAX_ATTEMPTS = 5
-TTS_BACKOFF_SECONDS = 5
-TTS_MIN_GAP_SECONDS = 2
-_last_tts_request = 0.0
 
 # GitHub Actions compatibility for ImageMagick
 if os.name == 'posix':
@@ -68,58 +61,43 @@ def get_pexels_image(query, video_type):
     return None
 
 
-def _throttle_tts():
-    """Spaces out TTS requests so a burst doesn't trip Google's rate limiter."""
-    global _last_tts_request
-    elapsed = time.monotonic() - _last_tts_request
-    if elapsed < TTS_MIN_GAP_SECONDS:
-        time.sleep(TTS_MIN_GAP_SECONDS - elapsed)
-    _last_tts_request = time.monotonic()
-
-
 def text_to_speech(text, output_path):
-    """Converts text to speech using gTTS and ensures clean audio using WAV format."""
-    print(f"🎤 Converting script to speech...")
+    """Converts text to speech using edge-tts with a natural male voice."""
+    print(f"🎤 Converting script to a natural male voice...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
+    
+    # 👇 CHANGE YOUR VOICE HERE 👇
+    voice = "en-US-AndrewNeural" 
+    # Other good options: "en-US-GuyNeural", "en-GB-RyanNeural", "hi-IN-MadhurNeural"
 
-    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
-        try:
-            _throttle_tts()
-            tts = gTTS(text=text, lang='en', slow=False)
-            tts.save(temp_mp3_path)
+    async def _generate_audio():
+        communicate = edge_tts.Communicate(text, voice)
+        await communicate.save(temp_mp3_path)
 
-            # A throttled response can still produce a file — just an empty/truncated one.
-            if os.path.getsize(temp_mp3_path) < 1024:
-                raise gTTSError("gTTS wrote an empty or truncated audio file.")
-
-            audio = AudioSegment.from_mp3(temp_mp3_path)
-            audio.export(wav_path, format="wav", codec="pcm_s16le")
+    try:
+        asyncio.run(_generate_audio())
+        
+        # Convert to WAV for MoviePy compatibility
+        audio = AudioSegment.from_mp3(temp_mp3_path)
+        audio.export(wav_path, format="wav", codec="pcm_s16le")
+        os.remove(temp_mp3_path)
+        
+        print(f"✅ Speech generated successfully with voice: {voice}!")
+        return Path(wav_path)
+    except Exception as e:
+        print(f"❌ ERROR: Failed to generate speech with edge-tts: {e}")
+        if os.path.exists(temp_mp3_path): 
             os.remove(temp_mp3_path)
-
-            print(f"✅ Speech generated and converted to WAV successfully!")
-            return Path(wav_path)
-
-        except Exception as e:
-            if os.path.exists(temp_mp3_path):
-                os.remove(temp_mp3_path)
-
-            if attempt == TTS_MAX_ATTEMPTS:
-                print(f"❌ ERROR: Failed to generate speech after {TTS_MAX_ATTEMPTS} attempts: {e}")
-                raise
-
-            delay = TTS_BACKOFF_SECONDS * (2 ** (attempt - 1)) + random.uniform(0, 2)
-            print(f"⚠️ TTS attempt {attempt}/{TTS_MAX_ATTEMPTS} failed ({e}). Retrying in {delay:.1f}s...")
-            time.sleep(delay)
+        raise
 
 
 def generate_curriculum(previous_titles=None):
-    """Generates the entire course curriculum using Gemini."""
+    """Generates the entire course curriculum using Gemini. (Kept for backwards compatibility)"""
     print("🤖 No content plan found. Generating a new curriculum from scratch...")
     try:
         client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
 
-        #Optional: Add prior lesson titles for continuation
         history = ""
         if previous_titles:
             formatted = "\n".join([f"{i+1}. {t}" for i, t in enumerate(previous_titles)])
@@ -148,29 +126,37 @@ def generate_curriculum(previous_titles=None):
 
 
 def generate_lesson_content(lesson_title):
-    """Generates the content for one long-form lesson and its promotional short."""
-    print(f"🤖 Generating content for lesson: '{lesson_title}'...")
+    """Reads custom script from my_script.txt and formats it for the video pipeline."""
+    print(f"📖 Reading custom script from my_script.txt for: '{lesson_title}'...")
     try:
-        client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
-        prompt = f"""
-        You are creating a lesson for the 'AI for Developers by {YOUR_NAME}' series. The topic is '{lesson_title}'.
-        The style is: Assume the viewer is a beginner developer or non-tech person who wants to learn AI from scratch.
-        Use analogies and clear, simple language. Each concept must be explained from a developer's perspective, assuming no prior AI or ML knowledge.
+        script_file = Path("my_script.txt")
+        if not script_file.exists():
+            raise FileNotFoundError("my_script.txt not found. Please create it in the main repository folder.")
 
-        Generate a JSON response with three keys:
-        1. "long_form_slides": A list of 7 to 8 slide objects for a longer, more detailed main video. Each object needs a "title" and "content" key.
-        2. "short_form_highlight": A single, punchy, 1-2 sentence summary for a YouTube Short.
-        3. "hashtags": A string of 5-7 relevant, space-separated hashtags for this lesson (e.g., "#GenerativeAI #LLM #Developer","#NeuralNetworks #BeginnerAI #AIforDevelopers").
+        with open(script_file, "r", encoding="utf-8") as f:
+            raw_text = f.read().strip()
 
-        Return only valid JSON.
-        """
-        response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
-        json_string = response.text.strip().replace("```json", "").replace("```", "")
-        content = json.loads(json_string)
-        print("✅ Lesson content generated successfully.")
-        return content
+        # Split into slides by double line breaks
+        blocks = [b.strip() for b in raw_text.split("\n\n") if b.strip()]
+        
+        slides = []
+        for block in blocks:
+            lines = block.split("\n")
+            title = lines[0].strip()
+            content = " ".join([l.strip() for l in lines[1:]]) if len(lines) > 1 else " " 
+            slides.append({"title": title, "content": content})
+
+        # Create a short form highlight (using the first slide's content)
+        short_highlight = slides[0]["content"][:200] + "..." if slides else "Check out the full video!"
+
+        print("✅ Custom script loaded successfully.")
+        return {
+            "long_form_slides": slides,
+            "short_form_highlight": short_highlight,
+            "hashtags": "#CustomScript #AutomatedVideo"
+        }
     except Exception as e:
-        print(f"❌ ERROR: Failed to generate lesson content: {e}")
+        print(f"❌ ERROR: Failed to read script: {e}")
         raise
 
 
@@ -205,11 +191,9 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
         title_font = content_font = footer_font = FALLBACK_THUMBNAIL_FONT
 
     if not is_thumbnail:
-        # Header background
         header_height = int(height * 0.18)
         draw.rectangle([0, 0, width, header_height], fill=(25, 40, 65, 200))
 
-        # Wrap title text if needed
         words = title.split()
         title_lines = []
         current_line = ""
@@ -223,7 +207,6 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
                 current_line = word
         title_lines.append(current_line)
 
-        # Center vertically in header
         line_height = title_font.getbbox("A")[3] + 10
         total_title_height = len(title_lines) * line_height
         y_text = (header_height - total_title_height) / 2
@@ -234,14 +217,12 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
             draw.text((x, y_text), line, font=title_font, fill=(255, 255, 255))
             y_text += line_height
     else:
-        # Center title on thumbnail
         bbox = draw.textbbox((0, 0), title, font=title_font)
         x = (width - (bbox[2] - bbox[0])) / 2
         y = (height - (bbox[3] - bbox[1])) / 2
         draw.text((x, y), title, font=title_font, fill=(255, 255, 255), stroke_width=2, stroke_fill="black")
 
     if not is_thumbnail:
-        # Main content block
         content = slide_content.get("content", "")
         is_special_slide = len(content.split()) < 10
 
@@ -267,7 +248,6 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
             draw.text((x, y_text), line, font=content_font, fill=(230, 230, 230))
             y_text += line_height
 
-        # Footer
         footer_height = int(height * 0.06)
         draw.rectangle([0, height - footer_height, width, height], fill=(25, 40, 65, 200))
         draw.text((40, height - footer_height + 12), f"AI for Developers by {YOUR_NAME}", font=footer_font, fill=(180, 180, 180))
@@ -282,6 +262,7 @@ def generate_visuals(output_dir, video_type, slide_content=None, thumbnail_title
     final_bg.save(path)
     return str(path)
 
+
 def create_video(slide_paths, audio_paths, output_path, video_type):
     """Creates a final video from slides and per-slide audio clips with optional background music."""
     print(f"🎬 Creating {video_type} video...")
@@ -292,7 +273,7 @@ def create_video(slide_paths, audio_paths, output_path, video_type):
         image_clips = []
         for i, (img_path, audio_path) in enumerate(zip(slide_paths, audio_paths)):
             audio_clip = AudioFileClip(str(audio_path))
-            duration = audio_clip.duration + 0.5  # Padding
+            duration = audio_clip.duration + 0.5
             img_clip = (
                 ImageClip(img_path)
                 .set_duration(duration)
