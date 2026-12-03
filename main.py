@@ -32,7 +32,11 @@ def update_content_plan(plan):
 
 def produce_lesson_videos(lesson):
     print(f"\n▶️ Starting production for: '{lesson['title']}'")
-    unique_id = f"{datetime.datetime.now().strftime('%Y%m%d')}_{re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')}"
+    
+    # 👈 FIX: Moved the regex outside the f-string to prevent the backslash error
+    date_str = datetime.datetime.now().strftime('%Y%m%d')
+    chapter_str = re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')
+    unique_id = f"{date_str}_{chapter_str}"
     
     # 1. Read script and generate AI Metadata (Title, Desc, Hashtags)
     lesson_content = generate_lesson_content(lesson['title'])
