@@ -52,7 +52,7 @@ def get_pexels_image(query, video_type):
     return None
 
 def text_to_speech(text, output_path):
-    """Converts text to speech using edge-tts with robust retry logic and a fallback voice."""
+    """Converts text to speech using edge-tts with robust retry logic and file size validation."""
     print(f"🎤 Converting script to a natural male voice...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
@@ -66,25 +66,46 @@ def text_to_speech(text, output_path):
 
     for attempt in range(5):
         try:
+            # Try primary voice first
             asyncio.run(_generate_audio(primary_voice))
-            break
+            
+            # 👈 THE FIX: Check if the file actually contains audio (not empty)
+            if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
+                raise ValueError(f"Edge-TTS returned an empty or invalid file (Size: {os.path.getsize(temp_mp3_path) if os.path.exists(temp_mp3_path) else 0} bytes)")
+            
+            break # If successful and file is valid, break out of the loop
+            
         except Exception as e:
             print(f"⚠️ TTS Attempt {attempt + 1} failed: {e}")
+            
+            # If primary fails on the last try, switch to fallback voice
             if attempt == 4:
+                print(f"🔄 Switching to fallback voice: {fallback_voice}")
                 try:
                     asyncio.run(_generate_audio(fallback_voice))
+                    if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
+                        raise ValueError("Fallback voice also returned empty audio")
                     break
                 except Exception as e2:
+                    print(f"❌ Fallback voice also failed: {e2}")
                     raise e2
-            time.sleep((2 ** attempt) + random.uniform(0, 1))
+            
+            # Wait a bit before trying again (exponential backoff)
+            wait_time = (2 ** attempt) + (random.uniform(0, 1))
+            print(f"⏳ Waiting {wait_time:.1f}s before retrying...")
+            time.sleep(wait_time)
 
     try:
+        # Convert to WAV for MoviePy compatibility
         audio = AudioSegment.from_mp3(temp_mp3_path)
         audio.export(wav_path, format="wav", codec="pcm_s16le")
         os.remove(temp_mp3_path)
+        print(f"✅ Speech generated successfully!")
         return Path(wav_path)
     except Exception as e:
-        if os.path.exists(temp_mp3_path): os.remove(temp_mp3_path)
+        print(f"❌ ERROR: Failed to process audio file: {e}")
+        if os.path.exists(temp_mp3_path): 
+            os.remove(temp_mp3_path)
         raise
 
 def generate_lesson_content(lesson_title):
