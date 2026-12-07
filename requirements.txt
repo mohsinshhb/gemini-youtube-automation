@@ -17,3 +17,5 @@ Pillow==9.5.0
 # ✅ For MP3 to WAV conversion
 pydub
 edge-tts>=6.1.0
+piper-tts
+piper-phonemize
