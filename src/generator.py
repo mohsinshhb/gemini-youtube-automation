@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# FINAL VERSION: Auto-Metadata, Captions, and Static Images.
+# FINAL VERSION: Bulletproof TTS fallback and Gemini Retries.
 
 import os
 import json
@@ -15,6 +15,7 @@ from moviepy.config import change_settings
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from pathlib import Path
 from pydub import AudioSegment
+from gtts import gTTS  # 👈 Fallback TTS
 
 # --- Configuration ---
 ASSETS_PATH = Path("assets")
@@ -26,7 +27,6 @@ if os.name == 'posix':
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 def get_pexels_image(query, video_type):
-    """Searches for a relevant image on Pixabay and returns the image object."""
     pixabay_api_key = os.getenv("PIXABAY_API_KEY")
     if not pixabay_api_key: return None
 
@@ -52,56 +52,51 @@ def get_pexels_image(query, video_type):
     return None
 
 def text_to_speech(text, output_path):
-    """Converts text to speech using Edge-TTS, with a local offline Piper fallback."""
-    print(f"🎤 Converting script to a natural male voice...")
+    """Converts text to speech. Tries Edge-TTS first, falls back to gTTS if blocked."""
+    print(f"🎤 Converting script to audio...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
     
     primary_voice = "en-US-AndrewNeural" 
-    fallback_voice = "en-US-GuyNeural" 
+    success = False
 
     async def _generate_edge_audio(voice_name):
         communicate = edge_tts.Communicate(text, voice_name)
         await communicate.save(temp_mp3_path)
 
     # --- TRY EDGE-TTS FIRST ---
-    for attempt in range(5):
+    for attempt in range(3):
         try:
             asyncio.run(_generate_edge_audio(primary_voice))
-            if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
+            # Check if file is valid (not 0 bytes)
+            if os.path.exists(temp_mp3_path) and os.path.getsize(temp_mp3_path) > 1000:
+                success = True
+                print("✅ Edge-TTS generated successfully!")
+                break
+            else:
                 raise ValueError("Edge-TTS returned an empty file.")
-            break
         except Exception as e:
             print(f"⚠️ Edge-TTS Attempt {attempt + 1} failed: {e}")
-            if attempt == 4:
-                print("🔄 Switching to offline Piper TTS fallback...")
-                try:
-                    import subprocess
-                    # Download a free voice model for Piper (if not already downloaded)
-                    model_path = "en_US-lessac-medium.onnx"
-                    if not os.path.exists(model_path):
-                        print("📥 Downloading Piper voice model...")
-                        subprocess.run(["wget", "-q", "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx"], check=True)
-                        subprocess.run(["wget", "-q", "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json"], check=True)
-                    
-                    print("🎙️ Generating audio with Piper...")
-                    # Generate audio using Piper
-                    subprocess.run(["piper", "--model", model_path, "--output_file", temp_mp3_path], input=text.encode('utf-8'), check=True)
-                    
-                    if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
-                        raise ValueError("Piper also returned an empty file.")
-                    break
-                except Exception as e2:
-                    print(f"❌ Piper fallback also failed: {e2}")
-                    raise e2
-            time.sleep((2 ** attempt) + random.uniform(0, 1))
+            time.sleep(2)
+
+    # --- FALLBACK TO GTTS (If Edge-TTS is blocked) ---
+    if not success:
+        print("🔄 Edge-TTS blocked by Microsoft. Falling back to Google TTS...")
+        try:
+            tts = gTTS(text=text, lang='en', slow=False)
+            tts.save(temp_mp3_path)
+            if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
+                raise ValueError("gTTS also returned an empty file.")
+            print("✅ gTTS generated successfully (Fallback)!")
+        except Exception as e:
+            print(f"❌ ALL TTS ENGINES FAILED: {e}")
+            raise
 
     # --- CONVERT TO WAV ---
     try:
         audio = AudioSegment.from_mp3(temp_mp3_path)
         audio.export(wav_path, format="wav", codec="pcm_s16le")
         os.remove(temp_mp3_path)
-        print(f"✅ Speech generated successfully!")
         return Path(wav_path)
     except Exception as e:
         print(f"❌ ERROR: Failed to process audio file: {e}")
@@ -126,7 +121,7 @@ def generate_lesson_content(lesson_title):
             content = " ".join([l.strip() for l in lines[1:]]) if len(lines) > 1 else " " 
             slides.append({"title": title, "content": content})
 
-        # 2. Use Gemini to generate Title, Description, and Hashtags based on the script
+        # 2. Use Gemini to generate Title, Description, and Hashtags
         client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
         prompt = f"""
         Read the following story script and generate YouTube metadata for it.
@@ -139,15 +134,27 @@ def generate_lesson_content(lesson_title):
         {raw_text[:2000]}
         """
         
-        try:
-            response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
+        # 👈 RETRY LOOP FOR GEMINI 503 ERROR
+        max_retries = 3
+        response = None
+        for attempt in range(max_retries):
+            try:
+                response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
+                break
+            except Exception as e:
+                print(f"⚠️ Gemini API error (attempt {attempt+1}/{max_retries}): {e}")
+                if attempt == max_retries - 1:
+                    print("⚠️ Gemini failed completely. Using default metadata.")
+                else:
+                    time.sleep(5)
+
+        if response:
             json_str = response.text.strip().replace("```json", "").replace("```", "")
             metadata = json.loads(json_str)
             ai_title = metadata.get("video_title", lesson_title)
             ai_desc = metadata.get("description", "Enjoy this story!")
             ai_tags = metadata.get("hashtags", "#Story #Funny")
-        except Exception as e:
-            print(f"⚠️ Gemini metadata generation failed, using defaults: {e}")
+        else:
             ai_title = lesson_title
             ai_desc = "Enjoy today's story!"
             ai_tags = "#Story #Funny #Viral"
@@ -229,14 +236,11 @@ def create_video(slide_paths, audio_paths, output_path, video_type, slide_texts)
             audio_clip = AudioFileClip(str(audio_path))
             duration = audio_clip.duration + 0.5
             
-            # Base image with static (no zoom) and fade transitions
             img_clip = ImageClip(img_path).set_duration(duration).set_audio(audio_clip).fadein(0.5).fadeout(0.5)
             
-            # Add automatic caption overlay
             caption_text = slide_texts[i] if i < len(slide_texts) else ""
             if caption_text:
                 try:
-                    # Create the caption text box
                     txt_clip = TextClip(
                         caption_text,
                         fontsize=50 if video_type == 'long' else 65,
@@ -248,7 +252,6 @@ def create_video(slide_paths, audio_paths, output_path, video_type, slide_texts)
                         method='caption',
                         align='center'
                     )
-                    # Position it at the bottom
                     txt_clip = txt_clip.set_position(('center', 0.8), relative=True).set_duration(duration)
                     img_clip = CompositeVideoClip([img_clip, txt_clip], size=img_clip.size)
                 except Exception as e:
