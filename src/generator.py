@@ -52,7 +52,7 @@ def get_pexels_image(query, video_type):
     return None
 
 def text_to_speech(text, output_path):
-    """Converts text to speech using edge-tts with robust retry logic and file size validation."""
+    """Converts text to speech using Edge-TTS, with a local offline Piper fallback."""
     print(f"🎤 Converting script to a natural male voice...")
     temp_mp3_path = str(output_path).replace('.mp3', '_temp.mp3')
     wav_path = str(output_path.with_suffix('.wav'))
@@ -60,43 +60,44 @@ def text_to_speech(text, output_path):
     primary_voice = "en-US-AndrewNeural" 
     fallback_voice = "en-US-GuyNeural" 
 
-    async def _generate_audio(voice_name):
+    async def _generate_edge_audio(voice_name):
         communicate = edge_tts.Communicate(text, voice_name)
         await communicate.save(temp_mp3_path)
 
+    # --- TRY EDGE-TTS FIRST ---
     for attempt in range(5):
         try:
-            # Try primary voice first
-            asyncio.run(_generate_audio(primary_voice))
-            
-            # 👈 THE FIX: Check if the file actually contains audio (not empty)
+            asyncio.run(_generate_edge_audio(primary_voice))
             if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
-                raise ValueError(f"Edge-TTS returned an empty or invalid file (Size: {os.path.getsize(temp_mp3_path) if os.path.exists(temp_mp3_path) else 0} bytes)")
-            
-            break # If successful and file is valid, break out of the loop
-            
+                raise ValueError("Edge-TTS returned an empty file.")
+            break
         except Exception as e:
-            print(f"⚠️ TTS Attempt {attempt + 1} failed: {e}")
-            
-            # If primary fails on the last try, switch to fallback voice
+            print(f"⚠️ Edge-TTS Attempt {attempt + 1} failed: {e}")
             if attempt == 4:
-                print(f"🔄 Switching to fallback voice: {fallback_voice}")
+                print("🔄 Switching to offline Piper TTS fallback...")
                 try:
-                    asyncio.run(_generate_audio(fallback_voice))
+                    import subprocess
+                    # Download a free voice model for Piper (if not already downloaded)
+                    model_path = "en_US-lessac-medium.onnx"
+                    if not os.path.exists(model_path):
+                        print("📥 Downloading Piper voice model...")
+                        subprocess.run(["wget", "-q", "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx"], check=True)
+                        subprocess.run(["wget", "-q", "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json"], check=True)
+                    
+                    print("🎙️ Generating audio with Piper...")
+                    # Generate audio using Piper
+                    subprocess.run(["piper", "--model", model_path, "--output_file", temp_mp3_path], input=text.encode('utf-8'), check=True)
+                    
                     if not os.path.exists(temp_mp3_path) or os.path.getsize(temp_mp3_path) < 1000:
-                        raise ValueError("Fallback voice also returned empty audio")
+                        raise ValueError("Piper also returned an empty file.")
                     break
                 except Exception as e2:
-                    print(f"❌ Fallback voice also failed: {e2}")
+                    print(f"❌ Piper fallback also failed: {e2}")
                     raise e2
-            
-            # Wait a bit before trying again (exponential backoff)
-            wait_time = (2 ** attempt) + (random.uniform(0, 1))
-            print(f"⏳ Waiting {wait_time:.1f}s before retrying...")
-            time.sleep(wait_time)
+            time.sleep((2 ** attempt) + random.uniform(0, 1))
 
+    # --- CONVERT TO WAV ---
     try:
-        # Convert to WAV for MoviePy compatibility
         audio = AudioSegment.from_mp3(temp_mp3_path)
         audio.export(wav_path, format="wav", codec="pcm_s16le")
         os.remove(temp_mp3_path)
