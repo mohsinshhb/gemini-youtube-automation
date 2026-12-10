@@ -37,15 +37,26 @@ def get_content_plan():
     if not CONTENT_PLAN_FILE.exists():
         print("📄 content_plan.json not found. Creating a default plan...")
         new_plan = {
-            "lessons": [{"chapter": 1, "part": 1, "title": "My Custom Story", "status": "pending", "youtube_id": None}]
+            "lessons": [
+                {
+                    "chapter": 1,
+                    "part": 1,
+                    "title": "My Custom Story",
+                    "status": "pending",
+                    "youtube_id": None
+                }
+            ]
         }
-        with open(CONTENT_PLAN_FILE, 'w') as f: json.dump(new_plan, f, indent=2)
+        with open(CONTENT_PLAN_FILE, 'w') as f: 
+            json.dump(new_plan, f, indent=2)
         return new_plan
     else:
-        with open(CONTENT_PLAN_FILE, 'r') as f: return json.load(f)
+        with open(CONTENT_PLAN_FILE, 'r') as f: 
+            return json.load(f)
 
 def update_content_plan(plan):
-    with open(CONTENT_PLAN_FILE, 'w') as f: json.dump(plan, f, indent=2)
+    with open(CONTENT_PLAN_FILE, 'w') as f: 
+        json.dump(plan, f, indent=2)
 
 def produce_lesson_videos(lesson):
     print(f"\n▶️ Starting production for: '{lesson['title']}'")
@@ -54,8 +65,10 @@ def produce_lesson_videos(lesson):
     chapter_str = re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')
     unique_id = f"{date_str}_{chapter_str}"
     
+    # 1. Read script and generate AI Metadata
     lesson_content = generate_lesson_content(lesson['title'])
     
+    # 2. Generate Audio
     print("\n--- Producing Audio ---")
     all_slides = lesson_content['long_form_slides']
     slide_scripts = [s['content'] for s in all_slides]
@@ -64,43 +77,54 @@ def produce_lesson_videos(lesson):
         wav_path = text_to_speech(script, OUTPUT_DIR / f"audio_{i}_{unique_id}.mp3")
         slide_audio_paths.append(wav_path)
 
+    # 3. Download Moving Video Backgrounds (Pixabay)
     print("\n--- Downloading Video Backgrounds ---")
     video_paths = [get_pixabay_video(s['title'], 'long') for s in all_slides]
 
+    # 4. Create Long Video with Captions
     print("\n--- Creating Long Video ---")
     long_video_path = OUTPUT_DIR / f"long_{unique_id}.mp4"
     create_video(video_paths, slide_audio_paths, long_video_path, 'long', slide_scripts)
     
+    # Extract a thumbnail from the generated video
     long_thumb_path = extract_thumbnail(long_video_path, OUTPUT_DIR / f"thumb_long_{unique_id}.png")
 
+    # 5. Create Short Video with Captions
     print("\n--- Producing Short Video ---")
     short_script = f"{lesson_content['short_form_highlight']}\n\nLink in description!"
     short_audio_path = text_to_speech(short_script, OUTPUT_DIR / f"short_audio_{unique_id}.mp3")
     
+    # Download a vertical background for the short
     short_video_paths = [get_pixabay_video("story background", 'short')]
     short_video_path = OUTPUT_DIR / f"short_{unique_id}.mp4"
     create_video(short_video_paths, [short_audio_path], short_video_path, 'short', [short_script])
     
     short_thumb_path = extract_thumbnail(short_video_path, OUTPUT_DIR / f"thumb_short_{unique_id}.png")
 
+    # 6. Upload to YouTube
     print("\n📤 Uploading to YouTube...")
     ai_title = lesson_content['video_title']
-    ai_desc = f"{lesson_content['description']}\n\n{lesson_content['hashtags']}"
-    ai_tags = lesson_content['hashtags'].replace("#", "").replace(" ", ",") + ",story,funny"
+    
+    # 👈 FIX: Ensure hashtags are a string before processing
+    raw_tags = lesson_content.get('hashtags', "#Story #Funny")
+    if isinstance(raw_tags, list):
+        raw_tags = " ".join(raw_tags)
+    
+    ai_desc = f"{lesson_content['description']}\n\n{raw_tags}"
+    ai_tags = str(raw_tags).replace("#", "").replace(" ", ",") + ",story,funny"
 
-    # 👈 Added better error catching here
     long_video_id = upload_to_youtube(long_video_path, ai_title, ai_desc, ai_tags, long_thumb_path)
 
     if long_video_id:
         print("⏳ Waiting 30 seconds before uploading the short...")
         time.sleep(30)
         short_title = f"{ai_title} #Shorts"
-        short_desc = f"{lesson_content['description']}\n\nWatch the full story: https://www.youtube.com/watch?v={long_video_id}\n\n{lesson_content['hashtags']}"
+        short_desc = f"{lesson_content['description']}\n\nWatch the full story: https://www.youtube.com/watch?v={long_video_id}\n\n{raw_tags}"
         
         upload_to_youtube(short_video_path, short_title.strip(), short_desc, ai_tags, short_thumb_path)
         return long_video_id
     else:
-        print("❌ Long video upload failed. Skipping Short upload.")
+        print("❌ ERROR: Long video upload failed. Skipping Short upload.")
         return None
 
 def main():
@@ -136,8 +160,11 @@ def main():
         traceback.print_exc()
         sys.exit(1)
 
-    for file in OUTPUT_DIR.glob("*.wav"): file.unlink()
-    for file in OUTPUT_DIR.glob("temp_video_*.mp4"): file.unlink()
+    # Cleanup temp files
+    for file in OUTPUT_DIR.glob("*.wav"):
+        file.unlink()
+    for file in OUTPUT_DIR.glob("temp_video_*.mp4"):
+        file.unlink()
 
 if __name__ == "__main__":
     main()
