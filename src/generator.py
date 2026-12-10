@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# UPGRADE: Moving Video Backgrounds + Captions
+# UPGRADE: Moving Video Backgrounds + Captions + Hashtag Fix
 
 import os
 import json
@@ -110,15 +110,23 @@ def generate_lesson_content(lesson_title):
         prompt = f"Generate YouTube metadata for this story. Return JSON only with keys: video_title, description, hashtags.\n\n{raw_text[:2000]}"
         response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
         metadata = json.loads(response.text.strip().replace("```json", "").replace("```", ""))
-    except Exception:
-        metadata = {"video_title": lesson_title, "description": "Enjoy this story!", "hashtags": "#Story"}
+    except Exception as e:
+        print(f"⚠️ Gemini metadata failed: {e}")
+        metadata = {}
+
+    # 👈 FIX: Ensure hashtags are ALWAYS a string, even if Gemini returns a list
+    raw_tags = metadata.get("hashtags", "#Story")
+    if isinstance(raw_tags, list):
+        raw_tags = " ".join(raw_tags)
+    else:
+        raw_tags = str(raw_tags)
 
     return {
         "long_form_slides": slides,
         "short_form_highlight": slides[0]["content"][:200] + "...",
         "video_title": metadata.get("video_title", lesson_title),
         "description": metadata.get("description", "Enjoy!"),
-        "hashtags": metadata.get("hashtags", "#Story")
+        "hashtags": raw_tags
     }
 
 def generate_visuals(*args, **kwargs):
