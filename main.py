@@ -6,10 +6,12 @@ import datetime
 import time
 import traceback
 from pathlib import Path
+from moviepy.editor import VideoFileClip
+
 from src.generator import (
     generate_lesson_content,
     text_to_speech,
-    generate_visuals,
+    get_pixabay_video, # 👈 NEW: Moving video engine
     create_video
 )
 from src.uploader import upload_to_youtube
@@ -18,9 +20,20 @@ CONTENT_PLAN_FILE = Path("content_plan.json")
 OUTPUT_DIR = Path("output")
 LESSONS_PER_RUN = 1
 
+def extract_thumbnail(video_path, output_path):
+    """Extracts a frame from the video to use as the YouTube thumbnail."""
+    try:
+        if os.path.exists(video_path):
+            with VideoFileClip(str(video_path)) as clip:
+                # Grab a frame from the 1-second mark
+                clip.save_frame(str(output_path), t=1.0)
+            return output_path
+    except Exception as e:
+        print(f"⚠️ Could not extract thumbnail: {e}")
+    return None
+
 def get_content_plan():
     if not CONTENT_PLAN_FILE.exists():
-        # If the plan is missing, create a default one so it doesn't crash
         print("📄 content_plan.json not found. Creating a default plan...")
         new_plan = {
             "lessons": [
@@ -47,12 +60,11 @@ def update_content_plan(plan):
 def produce_lesson_videos(lesson):
     print(f"\n▶️ Starting production for: '{lesson['title']}'")
     
-    # Moved the regex outside the f-string to prevent the backslash error
     date_str = datetime.datetime.now().strftime('%Y%m%d')
     chapter_str = re.sub(r'[^\w]', '_', str(lesson['chapter'])).strip('_')
     unique_id = f"{date_str}_{chapter_str}"
     
-    # 1. Read script and generate AI Metadata (Title, Desc, Hashtags)
+    # 1. Read script and generate AI Metadata
     lesson_content = generate_lesson_content(lesson['title'])
     
     # 2. Generate Audio
@@ -64,25 +76,31 @@ def produce_lesson_videos(lesson):
         wav_path = text_to_speech(script, OUTPUT_DIR / f"audio_{i}_{unique_id}.mp3")
         slide_audio_paths.append(wav_path)
 
-    # 3. Generate Visuals (Slides)
-    slide_dir = OUTPUT_DIR / f"slides_{unique_id}"
-    slide_paths = [generate_visuals(slide_dir, 'long', s, slide_number=i+1, total_slides=len(all_slides)) for i, s in enumerate(all_slides)]
+    # 3. Download Moving Video Backgrounds (Pixabay)
+    print("\n--- Downloading Video Backgrounds ---")
+    video_paths = [get_pixabay_video(s['title'], 'long') for s in all_slides]
 
     # 4. Create Long Video with Captions
+    print("\n--- Creating Long Video ---")
     long_video_path = OUTPUT_DIR / f"long_{unique_id}.mp4"
-    create_video(slide_paths, slide_audio_paths, long_video_path, 'long', slide_scripts)
-    long_thumb_path = generate_visuals(OUTPUT_DIR, 'long', thumbnail_title=lesson_content['video_title'])
+    create_video(video_paths, slide_audio_paths, long_video_path, 'long', slide_scripts)
+    
+    # Extract a thumbnail from the generated video
+    long_thumb_path = extract_thumbnail(long_video_path, OUTPUT_DIR / f"thumb_long_{unique_id}.png")
 
     # 5. Create Short Video with Captions
     print("\n--- Producing Short Video ---")
     short_script = f"{lesson_content['short_form_highlight']}\n\nLink in description!"
     short_audio_path = text_to_speech(short_script, OUTPUT_DIR / f"short_audio_{unique_id}.mp3")
-    short_slide_path = generate_visuals(OUTPUT_DIR / f"slides_short_{unique_id}", 'short', {"title": "Story Time!", "content": lesson_content['short_form_highlight']}, slide_number=1, total_slides=1)
+    
+    # Download a vertical background for the short
+    short_video_paths = [get_pixabay_video("story background", 'short')]
     short_video_path = OUTPUT_DIR / f"short_{unique_id}.mp4"
-    create_video([short_slide_path], [short_audio_path], short_video_path, 'short', [short_script])
-    short_thumb_path = generate_visuals(OUTPUT_DIR, 'short', thumbnail_title=lesson_content['video_title'])
+    create_video(short_video_paths, [short_audio_path], short_video_path, 'short', [short_script])
+    
+    short_thumb_path = extract_thumbnail(short_video_path, OUTPUT_DIR / f"thumb_short_{unique_id}.png")
 
-    # 6. Upload to YouTube using AI-Generated Metadata
+    # 6. Upload to YouTube
     print("\n📤 Uploading to YouTube...")
     ai_title = lesson_content['video_title']
     ai_desc = f"{lesson_content['description']}\n\n{lesson_content['hashtags']}"
@@ -132,8 +150,10 @@ def main():
         traceback.print_exc()
         sys.exit(1)
 
-    # Cleanup
+    # Cleanup temp files
     for file in OUTPUT_DIR.glob("*.wav"):
+        file.unlink()
+    for file in OUTPUT_DIR.glob("temp_video_*.mp4"):
         file.unlink()
 
 if __name__ == "__main__":
