@@ -122,7 +122,7 @@ def generate_lesson_content(lesson_title):
 
     return {
         "long_form_slides": slides,
-        "short_form_highlight": slides[0]["content"][:200] + "...",
+        "short_form_highlight": " ".join([s["content"] for s in slides]),
         "video_title": metadata.get("video_title", lesson_title),
         "description": metadata.get("description", "Enjoy!"),
         "hashtags": raw_tags
