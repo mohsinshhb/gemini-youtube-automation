@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# ULTIMATE FIX: Replaced buggy TextClip with PIL Image generation.
+# ULTIMATE FIX: Uses FFmpeg to resize/crop background (Bypasses MoviePy bug).
 
 import os
 os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
@@ -41,6 +41,8 @@ def get_pixabay_video(query, video_type):
     clean_query = query.replace("$", "").replace("!", "").replace("?", "").replace("The ", "").strip()
     search_terms = [clean_query, "cinematic background", "abstract motion"]
     
+    width, height = 1080, 1920 # Force vertical for Shorts
+    
     for term in search_terms:
         try:
             params = {"key": pixabay_api_key, "q": term, "video_type": "film", "orientation": orientation, "per_page": 5, "safesearch": "true"}
@@ -50,22 +52,34 @@ def get_pixabay_video(query, video_type):
             if data.get('hits') and len(data['hits']) > 0:
                 for video_hit in data['hits']:
                     video_url = video_hit['videos']['small']['url']
-                    video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
+                    raw_path = f"output/raw_video_{random.randint(1000,9999)}.mp4"
+                    scaled_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
                     
                     try:
                         with requests.get(video_url, stream=True, timeout=15) as r:
                             r.raise_for_status()
-                            with open(video_path, 'wb') as f:
+                            with open(raw_path, 'wb') as f:
                                 for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
                         
-                        if is_video_valid(video_path):
-                            print(f"  ✅ Downloaded valid video for '{term}'")
-                            return video_path
+                        # 👈 FIX 1: Use FFmpeg to scale and crop perfectly
+                        cmd = [
+                            "ffmpeg", "-y", "-i", raw_path,
+                            "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
+                            "-c:a", "copy", scaled_path
+                        ]
+                        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        
+                        if os.path.exists(raw_path): os.remove(raw_path)
+                        
+                        if is_video_valid(scaled_path):
+                            print(f"  ✅ Downloaded and scaled valid video for '{term}'")
+                            return scaled_path
                         else:
-                            print(f"  ⚠️ Invalid video, trying next...")
-                            if os.path.exists(video_path): os.remove(video_path)
+                            if os.path.exists(scaled_path): os.remove(scaled_path)
                     except Exception as e:
-                        if os.path.exists(video_path): os.remove(video_path)
+                        print(f"  ⚠️ Error processing video: {e}")
+                        if os.path.exists(raw_path): os.remove(raw_path)
+                        if os.path.exists(scaled_path): os.remove(scaled_path)
         except Exception: pass
     return None
 
@@ -123,17 +137,12 @@ def generate_lesson_content(lesson_title):
         "hashtags": str(raw_tags)
     }
 
-# 👈 NEW FUNCTION: Draws text onto an image using PIL to avoid MoviePy bugs
 def create_caption_image(text, width, font_path, fontsize=75):
     try:
         font = ImageFont.truetype(str(font_path), fontsize)
     except:
-        try:
-            font = ImageFont.load_default(size=fontsize)
-        except:
-            font = ImageFont.load_default()
+        font = ImageFont.load_default()
 
-    # Wrap text
     words = text.split()
     lines = []
     current_line = ""
@@ -150,12 +159,14 @@ def create_caption_image(text, width, font_path, fontsize=75):
             current_line = word
     if current_line: lines.append(current_line)
 
-    # Calculate image height based on lines
-    line_height = font.getbbox("A")[3] + 20
+    try:
+        line_height = font.getbbox("A")[3] + 20
+    except:
+        line_height = 80
+
     total_height = len(lines) * line_height + 40
     img_width = int(width * 0.85)
 
-    # Create image with black background
     img = Image.new('RGBA', (img_width, total_height), (0, 0, 0, 200))
     draw = ImageDraw.Draw(img)
 
@@ -177,10 +188,9 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         audio_clip = AudioFileClip(str(audio_path))
         duration = audio_clip.duration + 0.2
         
-        # 1. Background
+        # 1. Background (Already scaled by ffmpeg, so no MoviePy resize bugs!)
         if vid_path and os.path.exists(vid_path):
             bg_clip = VideoFileClip(str(vid_path)).without_audio()
-            bg_clip = bg_clip.resize(height=height).crop(x_center=bg_clip.w/2, width=width)
             if bg_clip.duration < duration: bg_clip = bg_clip.fx(vfx.loop, duration=duration)
             else: bg_clip = bg_clip.subclip(0, duration)
         else:
@@ -200,17 +210,19 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
             for j, chunk in enumerate(chunks):
                 if chunk.strip():
                     try:
-                        # 👈 Use the new PIL image function
                         img_array = create_caption_image(chunk, width, FONT_FILE, 75)
-                        txt_clip = ImageClip(img_array)
-                        
-                        txt_clip = txt_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
-                        txt_clip = txt_clip.set_position(('center', 0.65), relative=True)
-                        text_clips.append(txt_clip)
+                        if img_array.shape[0] > 0 and img_array.shape[1] > 0:
+                            txt_clip = ImageClip(img_array)
+                            txt_clip = txt_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
+                            txt_clip = txt_clip.set_position(('center', 0.65), relative=True)
+                            text_clips.append(txt_clip)
                     except Exception as e:
                         print(f"  ⚠️ Skipped chunk: {e}")
             
-            final_clip = CompositeVideoClip([bg_clip] + text_clips)
+            if text_clips:
+                final_clip = CompositeVideoClip([bg_clip] + text_clips)
+            else:
+                final_clip = bg_clip
         else:
             final_clip = bg_clip
 
