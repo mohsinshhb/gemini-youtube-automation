@@ -123,12 +123,19 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         # 2. Text (Appears ONLY for this sentence)
         caption_text = slide_texts[i] if i < len(slide_texts) else ""
         if caption_text:
-            # Make text pop by adding a background box or thick stroke
+            # 👈 FIX: Added a dark background box, slightly smaller font, moved up
             txt_clip = TextClip(
-                caption_text, fontsize=75, color='white', font=str(FONT_FILE),
-                stroke_color='black', stroke_width=6, size=(width * 0.85, None),
-                method='caption', align='center'
-            ).set_position(('center', 0.75), relative=True).set_duration(duration)
+                caption_text, 
+                fontsize=65, 
+                color='white', 
+                font=str(FONT_FILE),
+                stroke_color='black', 
+                stroke_width=3, 
+                size=(width * 0.8, None), # Slightly narrower
+                method='caption', 
+                align='center',
+                bg_color='rgba(0,0,0,0.7)' # 👈 The magic fix (70% dark background)
+            ).set_position(('center', 0.65), relative=True).set_duration(duration) # Moved up to 65%
             
             final_clip = CompositeVideoClip([bg_clip, txt_clip])
         else:
