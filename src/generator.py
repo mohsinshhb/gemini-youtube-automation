@@ -1,8 +1,7 @@
 # FILE: src/generator.py
-# FORCE SYSTEM FFMPEG + ROBUST VIDEO VALIDATION
+# FIXED: Removed buggy TextClip bg_color, added manual background box.
 
 import os
-# 👈 CRITICAL: Set these BEFORE importing moviepy
 os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
 
 import time
@@ -20,14 +19,12 @@ from gtts import gTTS
 import json
 import subprocess
 
-# 👈 Also force MoviePy to use system FFmpeg
 change_settings({"FFMPEG_BINARY": "/usr/bin/ffmpeg"})
 
 ASSETS_PATH = Path("assets")
 FONT_FILE = ASSETS_PATH / "fonts/arial.ttf"
 
 def is_video_valid(file_path):
-    """Uses ffprobe to check if a video file is valid."""
     try:
         cmd = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "default=noprint_wrappers=1:nokey=1", file_path]
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -51,7 +48,6 @@ def get_pixabay_video(query, video_type):
             
             if data.get('hits') and len(data['hits']) > 0:
                 for video_hit in data['hits']:
-                    # 👈 Use SMALL quality for better reliability
                     video_url = video_hit['videos']['small']['url']
                     video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
                     
@@ -61,18 +57,14 @@ def get_pixabay_video(query, video_type):
                             with open(video_path, 'wb') as f:
                                 for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
                         
-                        # 👈 VALIDATE with ffprobe
                         if is_video_valid(video_path):
                             print(f"  ✅ Downloaded valid video for '{term}'")
                             return video_path
                         else:
-                            print(f"  ⚠️ Downloaded file is invalid, trying next...")
+                            print(f"  ⚠️ Invalid video, trying next...")
                             if os.path.exists(video_path): os.remove(video_path)
-                            continue
                     except Exception as e:
-                        print(f"  ⚠️ Download error, trying next... ({e})")
                         if os.path.exists(video_path): os.remove(video_path)
-                        continue
         except Exception: pass
     return None
 
@@ -133,11 +125,11 @@ def generate_lesson_content(lesson_title):
 def create_video(video_paths, audio_paths, output_path, video_type, slide_texts):
     print(f"🎬 Creating fast-paced {video_type} video with Word-by-Word text...")
     clips = []
-    width, height = 1080, 1920 # Force vertical for Shorts
+    width, height = 1080, 1920 
 
     for i, (vid_path, audio_path) in enumerate(zip(video_paths, audio_paths)):
         audio_clip = AudioFileClip(str(audio_path))
-        duration = audio_clip.duration + 0.2 # slight padding
+        duration = audio_clip.duration + 0.2
         
         # 1. Background
         if vid_path and os.path.exists(vid_path):
@@ -148,41 +140,51 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         else:
             bg_clip = ColorClip(size=(width, height), color=(15, 15, 15), duration=duration)
 
-        # 2. Word-by-Word Text (Chunks of 3 words)
+        # 2. Word-by-Word Text
         caption_text = slide_texts[i] if i < len(slide_texts) else ""
         
         if caption_text:
             words = caption_text.split()
-            # Group words into chunks of 3
             chunks = [" ".join(words[j:j+3]) for j in range(0, len(words), 3)]
-            
-            if not chunks:
-                chunks = [""]
+            if not chunks: chunks = [""]
                 
-            # Calculate how long each chunk stays on screen
             time_per_chunk = duration / len(chunks)
-            
             text_clips = []
+            
             for j, chunk in enumerate(chunks):
                 if chunk.strip():
-                    txt_clip = TextClip(
-                        chunk, 
-                        fontsize=75, # Bigger font since it's only 3 words
-                        color='white', 
-                        font=str(FONT_FILE),
-                        stroke_color='black', 
-                        stroke_width=3, 
-                        size=(width * 0.85, None),
-                        method='caption', 
-                        align='center',
-                        bg_color='rgba(0,0,0,0.7)' # Keeps the dark background box
-                    )
-                    # Set the exact time this chunk appears and disappears
-                    txt_clip = txt_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
-                    txt_clip = txt_clip.set_position(('center', 0.65), relative=True)
-                    text_clips.append(txt_clip)
+                    try:
+                        # 👈 FIX 1: Cast size to integer and REMOVE bg_color
+                        txt_clip = TextClip(
+                            chunk, 
+                            fontsize=75,
+                            color='white', 
+                            font=str(FONT_FILE),
+                            stroke_color='black', 
+                            stroke_width=3, 
+                            size=(int(width * 0.85), None),
+                            method='caption', 
+                            align='center'
+                        )
+                        
+                        if txt_clip.w > 0 and txt_clip.h > 0:
+                            # 👈 FIX 2: Create a manual black background box
+                            box_clip = ColorClip(
+                                size=(txt_clip.w + 40, txt_clip.h + 30), 
+                                color=(0,0,0)
+                            ).set_opacity(0.7) # 70% opaque black
+                            
+                            pos = ('center', 0.65)
+                            txt_clip = txt_clip.set_position(pos, relative=True)
+                            box_clip = box_clip.set_position(pos, relative=True)
+                            
+                            # Combine the box and the text
+                            chunk_clip = CompositeVideoClip([box_clip, txt_clip])
+                            chunk_clip = chunk_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
+                            text_clips.append(chunk_clip)
+                    except Exception as e:
+                        print(f"  ⚠️ Skipped word chunk due to error: {e}")
             
-            # Combine the background with all the text chunks for this scene
             final_clip = CompositeVideoClip([bg_clip] + text_clips)
         else:
             final_clip = bg_clip
