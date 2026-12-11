@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# UPGRADE: Fast-Paced Scenes with Sentence-by-Sentence Captions
+# UPGRADE: Word-by-Word Captions with Dark Background Box
 
 import os
 import time
@@ -27,7 +27,6 @@ def get_pixabay_video(query, video_type):
     if not pixabay_api_key: return None
 
     orientation = 'horizontal' if video_type == 'long' else 'vertical'
-    # Clean the query so it finds good videos (e.g. "The $500" becomes "500")
     clean_query = query.replace("$", "").replace("!", "").replace("?", "").replace("The ", "").strip()
     search_terms = [clean_query, "cinematic background", "abstract motion"]
     
@@ -103,7 +102,7 @@ def generate_lesson_content(lesson_title):
     }
 
 def create_video(video_paths, audio_paths, output_path, video_type, slide_texts):
-    print(f"🎬 Creating fast-paced {video_type} video...")
+    print(f"🎬 Creating fast-paced {video_type} video with Word-by-Word text...")
     clips = []
     width, height = 1080, 1920 # Force vertical for Shorts
 
@@ -120,24 +119,42 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         else:
             bg_clip = ColorClip(size=(width, height), color=(15, 15, 15), duration=duration)
 
-        # 2. Text (Appears ONLY for this sentence)
+        # 2. Word-by-Word Text (Chunks of 3 words)
         caption_text = slide_texts[i] if i < len(slide_texts) else ""
+        
         if caption_text:
-            # 👈 FIX: Added a dark background box, slightly smaller font, moved up
-            txt_clip = TextClip(
-                caption_text, 
-                fontsize=65, 
-                color='white', 
-                font=str(FONT_FILE),
-                stroke_color='black', 
-                stroke_width=3, 
-                size=(width * 0.8, None), # Slightly narrower
-                method='caption', 
-                align='center',
-                bg_color='rgba(0,0,0,0.7)' # 👈 The magic fix (70% dark background)
-            ).set_position(('center', 0.65), relative=True).set_duration(duration) # Moved up to 65%
+            words = caption_text.split()
+            # Group words into chunks of 3
+            chunks = [" ".join(words[j:j+3]) for j in range(0, len(words), 3)]
             
-            final_clip = CompositeVideoClip([bg_clip, txt_clip])
+            if not chunks:
+                chunks = [""]
+                
+            # Calculate how long each chunk stays on screen
+            time_per_chunk = duration / len(chunks)
+            
+            text_clips = []
+            for j, chunk in enumerate(chunks):
+                if chunk.strip():
+                    txt_clip = TextClip(
+                        chunk, 
+                        fontsize=75, # Bigger font since it's only 3 words
+                        color='white', 
+                        font=str(FONT_FILE),
+                        stroke_color='black', 
+                        stroke_width=3, 
+                        size=(width * 0.85, None),
+                        method='caption', 
+                        align='center',
+                        bg_color='rgba(0,0,0,0.7)' # Keeps the dark background box
+                    )
+                    # Set the exact time this chunk appears and disappears
+                    txt_clip = txt_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
+                    txt_clip = txt_clip.set_position(('center', 0.65), relative=True)
+                    text_clips.append(txt_clip)
+            
+            # Combine the background with all the text chunks for this scene
+            final_clip = CompositeVideoClip([bg_clip] + text_clips)
         else:
             final_clip = bg_clip
 
