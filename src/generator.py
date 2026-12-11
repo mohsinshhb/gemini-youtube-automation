@@ -1,7 +1,10 @@
 # FILE: src/generator.py
-# UPGRADE: Word-by-Word Captions + Corrupt Video Protection + FFmpeg Fix
+# FORCE SYSTEM FFMPEG + ROBUST VIDEO VALIDATION
 
 import os
+# 👈 CRITICAL: Set these BEFORE importing moviepy
+os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
+
 import time
 import random
 import requests
@@ -15,15 +18,22 @@ from pathlib import Path
 from pydub import AudioSegment
 from gtts import gTTS
 import json
+import subprocess
 
-# 👈 FIX 1: Force MoviePy to use the system's FFmpeg
-os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
+# 👈 Also force MoviePy to use system FFmpeg
+change_settings({"FFMPEG_BINARY": "/usr/bin/ffmpeg"})
 
 ASSETS_PATH = Path("assets")
 FONT_FILE = ASSETS_PATH / "fonts/arial.ttf"
 
-if os.name == 'posix':
-    change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
+def is_video_valid(file_path):
+    """Uses ffprobe to check if a video file is valid."""
+    try:
+        cmd = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "default=noprint_wrappers=1:nokey=1", file_path]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        return "video" in result.stdout
+    except Exception:
+        return False
 
 def get_pixabay_video(query, video_type):
     pixabay_api_key = os.getenv("PIXABAY_API_KEY")
@@ -35,14 +45,14 @@ def get_pixabay_video(query, video_type):
     
     for term in search_terms:
         try:
-            params = {"key": pixabay_api_key, "q": term, "video_type": "film", "orientation": orientation, "per_page": 3, "safesearch": "true"}
+            params = {"key": pixabay_api_key, "q": term, "video_type": "film", "orientation": orientation, "per_page": 5, "safesearch": "true"}
             response = requests.get("https://pixabay.com/api/videos/", params=params, timeout=10)
             data = response.json()
             
             if data.get('hits') and len(data['hits']) > 0:
-                # 👈 FIX 2: Loop through results and test them before accepting
                 for video_hit in data['hits']:
-                    video_url = video_hit['videos']['medium']['url']
+                    # 👈 Use SMALL quality for better reliability
+                    video_url = video_hit['videos']['small']['url']
                     video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
                     
                     try:
@@ -51,15 +61,18 @@ def get_pixabay_video(query, video_type):
                             with open(video_path, 'wb') as f:
                                 for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
                         
-                        # Test if the video is actually readable
-                        test_clip = VideoFileClip(video_path)
-                        test_clip.close()
-                        print(f"  ✅ Downloaded valid video for '{term}'")
-                        return video_path
+                        # 👈 VALIDATE with ffprobe
+                        if is_video_valid(video_path):
+                            print(f"  ✅ Downloaded valid video for '{term}'")
+                            return video_path
+                        else:
+                            print(f"  ⚠️ Downloaded file is invalid, trying next...")
+                            if os.path.exists(video_path): os.remove(video_path)
+                            continue
                     except Exception as e:
-                        print(f"  ⚠️ Corrupt video, trying next... ({e})")
+                        print(f"  ⚠️ Download error, trying next... ({e})")
                         if os.path.exists(video_path): os.remove(video_path)
-                        continue # Try the next video in the list
+                        continue
         except Exception: pass
     return None
 
