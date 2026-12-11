@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# UPGRADE: Word-by-Word Captions with Dark Background Box
+# UPGRADE: Word-by-Word Captions + Corrupt Video Protection + FFmpeg Fix
 
 import os
 import time
@@ -15,6 +15,9 @@ from pathlib import Path
 from pydub import AudioSegment
 from gtts import gTTS
 import json
+
+# 👈 FIX 1: Force MoviePy to use the system's FFmpeg
+os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
 
 ASSETS_PATH = Path("assets")
 FONT_FILE = ASSETS_PATH / "fonts/arial.ttf"
@@ -37,14 +40,26 @@ def get_pixabay_video(query, video_type):
             data = response.json()
             
             if data.get('hits') and len(data['hits']) > 0:
-                video_url = data['hits'][0]['videos']['medium']['url']
-                video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
-                
-                with requests.get(video_url, stream=True, timeout=15) as r:
-                    with open(video_path, 'wb') as f:
-                        for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
-                print(f"  ✅ Downloaded video for '{term}'")
-                return video_path
+                # 👈 FIX 2: Loop through results and test them before accepting
+                for video_hit in data['hits']:
+                    video_url = video_hit['videos']['medium']['url']
+                    video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
+                    
+                    try:
+                        with requests.get(video_url, stream=True, timeout=15) as r:
+                            r.raise_for_status()
+                            with open(video_path, 'wb') as f:
+                                for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
+                        
+                        # Test if the video is actually readable
+                        test_clip = VideoFileClip(video_path)
+                        test_clip.close()
+                        print(f"  ✅ Downloaded valid video for '{term}'")
+                        return video_path
+                    except Exception as e:
+                        print(f"  ⚠️ Corrupt video, trying next... ({e})")
+                        if os.path.exists(video_path): os.remove(video_path)
+                        continue # Try the next video in the list
         except Exception: pass
     return None
 
@@ -65,6 +80,7 @@ def text_to_speech(text, output_path):
         except Exception: time.sleep(1)
 
     if not success:
+        print("🔄 Falling back to Google TTS...")
         tts = gTTS(text=text, lang='en', slow=False)
         tts.save(temp_mp3)
 
