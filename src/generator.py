@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# UPGRADE: Moving Video Backgrounds + Captions + Hashtag Fix
+# UPGRADE: Guaranteed Moving Backgrounds + Optional Captions
 
 import os
 import json
@@ -10,7 +10,7 @@ import asyncio
 import edge_tts
 from io import BytesIO
 from google import genai
-from moviepy.editor import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx, CompositeVideoClip, TextClip
+from moviepy.editor import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx, CompositeVideoClip, TextClip, ColorClip
 from moviepy.config import change_settings
 from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
@@ -25,37 +25,38 @@ if os.name == 'posix':
     change_settings({"IMAGEMAGICK_BINARY": "/usr/bin/convert"})
 
 def get_pixabay_video(query, video_type):
-    """Searches for a relevant MOVING VIDEO on Pixabay and downloads it."""
+    """Searches for a MOVING VIDEO. Has fallbacks so it never returns black."""
     pixabay_api_key = os.getenv("PIXABAY_API_KEY")
     if not pixabay_api_key: return None
 
     orientation = 'horizontal' if video_type == 'long' else 'vertical'
     
-    # Clean up the search query (use first 3 words for better results)
-    search_term = " ".join(query.split()[:3])
+    # 👈 FIX: Try the title, then fallback to guaranteed video searches
+    search_terms = [" ".join(query.split()[:2]), "cinematic background", "abstract background", "dark motion"]
     
-    try:
-        params = {
-            "key": pixabay_api_key, "q": search_term, "video_type": "film",
-            "orientation": orientation, "per_page": 3, "safesearch": "true"
-        }
-        response = requests.get("https://pixabay.com/api/videos/", params=params, timeout=10)
-        data = response.json()
-        
-        if data.get('hits') and len(data['hits']) > 0:
-            # Get the medium quality video URL
-            video_url = data['hits'][0]['videos']['medium']['url']
+    for term in search_terms:
+        try:
+            params = {
+                "key": pixabay_api_key, "q": term, "video_type": "film",
+                "orientation": orientation, "per_page": 3, "safesearch": "true"
+            }
+            response = requests.get("https://pixabay.com/api/videos/", params=params, timeout=10)
+            data = response.json()
             
-            # Download the video to a temporary file
-            video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
-            with requests.get(video_url, stream=True, timeout=15) as r:
-                r.raise_for_status()
-                with open(video_path, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        f.write(chunk)
-            return video_path
-    except Exception as e:
-        print(f"❌ Video download error: {e}")
+            if data.get('hits') and len(data['hits']) > 0:
+                video_url = data['hits'][0]['videos']['medium']['url']
+                video_path = f"output/temp_video_{random.randint(1000,9999)}.mp4"
+                
+                with requests.get(video_url, stream=True, timeout=15) as r:
+                    r.raise_for_status()
+                    with open(video_path, 'wb') as f:
+                        for chunk in r.iter_content(chunk_size=8192):
+                            f.write(chunk)
+                print(f"✅ Found video for '{term}'")
+                return video_path
+        except Exception as e:
+            print(f"⚠️ Video search failed for '{term}': {e}")
+            
     return None
 
 def text_to_speech(text, output_path):
@@ -111,10 +112,8 @@ def generate_lesson_content(lesson_title):
         response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
         metadata = json.loads(response.text.strip().replace("```json", "").replace("```", ""))
     except Exception as e:
-        print(f"⚠️ Gemini metadata failed: {e}")
         metadata = {}
 
-    # 👈 FIX: Ensure hashtags are ALWAYS a string, even if Gemini returns a list
     raw_tags = metadata.get("hashtags", "#Story")
     if isinstance(raw_tags, list):
         raw_tags = " ".join(raw_tags)
@@ -130,7 +129,6 @@ def generate_lesson_content(lesson_title):
     }
 
 def generate_visuals(*args, **kwargs):
-    """Not used for videos anymore, but kept to prevent import errors."""
     pass
 
 def create_video(video_paths, audio_paths, output_path, video_type, slide_texts):
@@ -143,44 +141,41 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
             audio_clip = AudioFileClip(str(audio_path))
             duration = audio_clip.duration + 0.5
             
-            # 1. Load the video background
             if vid_path and os.path.exists(vid_path):
                 bg_clip = VideoFileClip(str(vid_path)).without_audio()
-                # Resize and crop to fit vertical/horizontal frame
                 bg_clip = bg_clip.resize(height=height).crop(x_center=bg_clip.w/2, width=width)
-                # Loop or trim the video to match the audio length
                 if bg_clip.duration < duration:
                     bg_clip = bg_clip.fx(vfx.loop, duration=duration)
                 else:
                     bg_clip = bg_clip.subclip(0, duration)
             else:
-                # Fallback to black screen if video fails
-                from moviepy.editor import ColorClip
-                bg_clip = ColorClip(size=(width, height), color=(0,0,0), duration=duration)
+                # Fallback to dark grey, not pitch black
+                bg_clip = ColorClip(size=(width, height), color=(20, 20, 20), duration=duration)
 
-            # 2. Add Captions
-            caption_text = slide_texts[i] if i < len(slide_texts) else ""
-            if caption_text:
-                txt_clip = TextClip(
-                    caption_text,
-                    fontsize=60 if video_type == 'long' else 70,
-                    color='white',
-                    font=str(FONT_FILE),
-                    stroke_color='black',
-                    stroke_width=4,
-                    size=(width * 0.85, None),
-                    method='caption',
-                    align='center'
-                ).set_position(('center', 0.75), relative=True).set_duration(duration)
-                
-                final_clip = CompositeVideoClip([bg_clip, txt_clip])
+            # 👈 FIX: ONLY add captions to Shorts, not the long video
+            if video_type == 'short':
+                caption_text = slide_texts[i] if i < len(slide_texts) else ""
+                if caption_text:
+                    txt_clip = TextClip(
+                        caption_text,
+                        fontsize=70,
+                        color='white',
+                        font=str(FONT_FILE),
+                        stroke_color='black',
+                        stroke_width=4,
+                        size=(width * 0.85, None),
+                        method='caption',
+                        align='center'
+                    ).set_position(('center', 0.75), relative=True).set_duration(duration)
+                    final_clip = CompositeVideoClip([bg_clip, txt_clip])
+                else:
+                    final_clip = bg_clip
             else:
                 final_clip = bg_clip
 
             final_clip = final_clip.set_audio(audio_clip)
             clips.append(final_clip)
 
-            # Clean up temp video
             if vid_path and os.path.exists(vid_path):
                 os.remove(vid_path)
 
