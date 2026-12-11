@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# ULTIMATE FIX: Uses FFmpeg to resize/crop background (Bypasses MoviePy bug).
+# ULTIMATE FIX: FFmpeg Transcoding + MoviePy Decode Safety Net
 
 import os
 os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
@@ -41,7 +41,7 @@ def get_pixabay_video(query, video_type):
     clean_query = query.replace("$", "").replace("!", "").replace("?", "").replace("The ", "").strip()
     search_terms = [clean_query, "cinematic background", "abstract motion"]
     
-    width, height = 1080, 1920 # Force vertical for Shorts
+    width, height = 1080, 1920 
     
     for term in search_terms:
         try:
@@ -61,18 +61,19 @@ def get_pixabay_video(query, video_type):
                             with open(raw_path, 'wb') as f:
                                 for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
                         
-                        # 👈 FIX 1: Use FFmpeg to scale and crop perfectly
+                        # 👈 FIX 1: Re-encode to standard H.264 so MoviePy can always read it
                         cmd = [
                             "ffmpeg", "-y", "-i", raw_path,
                             "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
-                            "-c:a", "copy", scaled_path
+                            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+                            "-c:a", "aac", scaled_path
                         ]
                         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         
                         if os.path.exists(raw_path): os.remove(raw_path)
                         
                         if is_video_valid(scaled_path):
-                            print(f"  ✅ Downloaded and scaled valid video for '{term}'")
+                            print(f"  ✅ Downloaded and transcoded valid video for '{term}'")
                             return scaled_path
                         else:
                             if os.path.exists(scaled_path): os.remove(scaled_path)
@@ -188,12 +189,19 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         audio_clip = AudioFileClip(str(audio_path))
         duration = audio_clip.duration + 0.2
         
-        # 1. Background (Already scaled by ffmpeg, so no MoviePy resize bugs!)
+        # 1. Background
+        bg_clip = None
         if vid_path and os.path.exists(vid_path):
-            bg_clip = VideoFileClip(str(vid_path)).without_audio()
-            if bg_clip.duration < duration: bg_clip = bg_clip.fx(vfx.loop, duration=duration)
-            else: bg_clip = bg_clip.subclip(0, duration)
-        else:
+            try:
+                # 👈 FIX 2: Safety net. If MoviePy still fails, don't crash, just use a black screen.
+                bg_clip = VideoFileClip(str(vid_path)).without_audio()
+                if bg_clip.duration < duration: bg_clip = bg_clip.fx(vfx.loop, duration=duration)
+                else: bg_clip = bg_clip.subclip(0, duration)
+            except Exception as e:
+                print(f"  ⚠️ MoviePy failed to read video: {e}. Using dark background.")
+                bg_clip = None
+                
+        if bg_clip is None:
             bg_clip = ColorClip(size=(width, height), color=(15, 15, 15), duration=duration)
 
         # 2. Word-by-Word Text
