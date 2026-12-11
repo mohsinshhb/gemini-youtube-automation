@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# THE REAL FIX: Stop deleting video files before MoviePy finishes rendering them!
+# FINAL VERSION: Local Metadata (No Gemini API) + Bulletproof Rendering
 
 import os
 os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
@@ -10,7 +10,6 @@ import requests
 import asyncio
 import edge_tts
 import numpy as np
-from google import genai
 from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, vfx, CompositeVideoClip, ImageClip, ColorClip
 from moviepy.config import change_settings
 from PIL import Image, ImageDraw, ImageFont
@@ -119,74 +118,24 @@ def generate_lesson_content(lesson_title):
         lines = block.split("\n")
         slides.append({"title": lines[0].strip(), "content": " ".join(lines[1:]).strip()})
 
-    metadata = {}
+    # 👈 SMART LOCAL METADATA (No Gemini API!)
+    fallback_title = slides[0]["title"] if slides else lesson_title
     
-    try:
-        print("🤖 Asking Gemini for a viral title and description...")
-        client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+    if len(slides) > 0:
+        hook_text = slides[0]["content"]
+    else:
+        hook_text = "What do you think about this story?"
         
-        # We tell the AI it is a fictional story to bypass safety filters
-        prompt = f"""
-        You are a viral YouTube Shorts creator. Read this fictional story.
-        Return ONLY a JSON dictionary with NO markdown, NO backticks, and NO extra text.
-        Keys required: "video_title", "description", "hashtags".
-        Title must be dramatic, clickbaity, and under 70 characters.
-        Description must be engaging and end with a question to force comments.
-        
-        STORY:
-        {raw_text[:1500]}
-        """
-        
-        # Using the most stable free model
-        response = client.models.generate_content(model='gemini-1.5-flash', contents=prompt)
-        
-        # 👈 THIS WILL PRINT EXACTLY WHAT GEMINI SAYS
-        print(f"RAW GEMINI RESPONSE:\n{response.text}")
-        
-        text = response.text.strip()
-        if text.startswith("```json"): text = text[7:]
-        if text.endswith("```"): text = text[:-3]
-        
-        parsed = json.loads(text.strip())
-        if "video_title" in parsed:
-            metadata = parsed
-            print(f"✅ Success! Generated Title: {metadata['video_title']}")
-            
-    except Exception as e:
-        print(f"❌ GEMINI ERROR: {e}")
+    smart_description = f"{hook_text[:150]}... \n\nWhat is your verdict? Let me know in the comments below! 👇"
+    smart_hashtags = "#AITA #RedditStories #Drama #Storytime"
 
-    # 👈 SMART FALLBACK: If Gemini fails, we build a great title automatically
-    if not metadata or "video_title" not in metadata:
-        print("⚠️ Gemini failed. Using Smart Fallback for metadata.")
-        fallback_title = slides[0]["title"] if slides else lesson_title
-        # Create a clickbait title from the first line
-        if len(fallback_title) > 60:
-            fallback_title = fallback_title[:57] + "..."
-            
-        metadata = {
-            "video_title": fallback_title,
-            "description": "This story got crazy! What would you have done? Let me know in the comments below! 👇",
-            "hashtags": "#AITA #RedditStories #Drama #Storytime"
-        }
-
-    raw_tags = metadata.get("hashtags", "#Story")
-    if isinstance(raw_tags, list): raw_tags = " ".join(raw_tags)
+    print(f"✅ Metadata generated locally! Title: {fallback_title}")
 
     return {
         "short_form_highlight": " ".join([s["content"] for s in slides]),
-        "video_title": metadata.get("video_title", lesson_title),
-        "description": metadata.get("description", "Enjoy!"),
-        "hashtags": str(raw_tags)
-    }
-
-    raw_tags = metadata.get("hashtags", "#Story")
-    if isinstance(raw_tags, list): raw_tags = " ".join(raw_tags)
-
-    return {
-        "short_form_highlight": " ".join([s["content"] for s in slides]),
-        "video_title": metadata.get("video_title", lesson_title),
-        "description": metadata.get("description", "Enjoy!"),
-        "hashtags": str(raw_tags)
+        "video_title": fallback_title,
+        "description": smart_description,
+        "hashtags": smart_hashtags
     }
 
 def create_caption_image(text, width, font_path, fontsize=75):
@@ -235,7 +184,7 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
     print(f"🎬 Creating fast-paced {video_type} video...")
     clips = []
     width, height = 1080, 1920 
-    files_to_delete = [] # 👈 Track files to delete AFTER rendering!
+    files_to_delete = []
 
     for i, (vid_path, audio_path) in enumerate(zip(video_paths, audio_paths)):
         audio_clip = AudioFileClip(str(audio_path))
@@ -248,7 +197,7 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
                 bg_clip = VideoFileClip(str(vid_path)).without_audio()
                 if bg_clip.duration < duration: bg_clip = bg_clip.fx(vfx.loop, duration=duration)
                 else: bg_clip = bg_clip.subclip(0, duration)
-                files_to_delete.append(vid_path) # 👈 Save for later deletion
+                files_to_delete.append(vid_path)
             except Exception as e:
                 print(f"  ⚠️ MoviePy failed to read video: {e}. Using dark background.")
                 if os.path.exists(vid_path): os.remove(vid_path)
@@ -293,7 +242,6 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
     final_video = concatenate_videoclips(clips, method="compose")
     final_video.write_videofile(str(output_path), fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
     
-    # 👈 NOW it is safe to delete the temp videos
     for f in files_to_delete:
         if os.path.exists(f):
             try: os.remove(f)
