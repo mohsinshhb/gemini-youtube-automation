@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# ULTIMATE FIX: FFmpeg Transcoding + MoviePy Decode Safety Net
+# THE REAL FIX: Stop deleting video files before MoviePy finishes rendering them!
 
 import os
 os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
@@ -61,7 +61,6 @@ def get_pixabay_video(query, video_type):
                             with open(raw_path, 'wb') as f:
                                 for chunk in r.iter_content(chunk_size=8192): f.write(chunk)
                         
-                        # 👈 FIX 1: Re-encode to standard H.264 so MoviePy can always read it
                         cmd = [
                             "ffmpeg", "-y", "-i", raw_path,
                             "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}",
@@ -184,6 +183,7 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
     print(f"🎬 Creating fast-paced {video_type} video...")
     clips = []
     width, height = 1080, 1920 
+    files_to_delete = [] # 👈 Track files to delete AFTER rendering!
 
     for i, (vid_path, audio_path) in enumerate(zip(video_paths, audio_paths)):
         audio_clip = AudioFileClip(str(audio_path))
@@ -193,12 +193,13 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         bg_clip = None
         if vid_path and os.path.exists(vid_path):
             try:
-                # 👈 FIX 2: Safety net. If MoviePy still fails, don't crash, just use a black screen.
                 bg_clip = VideoFileClip(str(vid_path)).without_audio()
                 if bg_clip.duration < duration: bg_clip = bg_clip.fx(vfx.loop, duration=duration)
                 else: bg_clip = bg_clip.subclip(0, duration)
+                files_to_delete.append(vid_path) # 👈 Save for later deletion
             except Exception as e:
                 print(f"  ⚠️ MoviePy failed to read video: {e}. Using dark background.")
+                if os.path.exists(vid_path): os.remove(vid_path)
                 bg_clip = None
                 
         if bg_clip is None:
@@ -237,8 +238,13 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
         final_clip = final_clip.set_audio(audio_clip)
         clips.append(final_clip)
 
-        if vid_path and os.path.exists(vid_path): os.remove(vid_path)
-
     final_video = concatenate_videoclips(clips, method="compose")
     final_video.write_videofile(str(output_path), fps=30, codec="libx264", audio_codec="aac", preset="fast", threads=4)
+    
+    # 👈 NOW it is safe to delete the temp videos
+    for f in files_to_delete:
+        if os.path.exists(f):
+            try: os.remove(f)
+            except: pass
+            
     print(f"✅ {video_type.capitalize()} video created successfully!")
