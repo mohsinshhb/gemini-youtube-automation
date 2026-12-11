@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# UPGRADE: Guaranteed Moving Backgrounds + Optional Captions
+# UPGRADE: Clean Moving Backgrounds (No Captions)
 
 import os
 import json
@@ -10,7 +10,7 @@ import asyncio
 import edge_tts
 from io import BytesIO
 from google import genai
-from moviepy.editor import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx, CompositeVideoClip, TextClip, ColorClip
+from moviepy.editor import VideoFileClip, AudioFileClip, CompositeAudioClip, concatenate_videoclips, vfx, ColorClip
 from moviepy.config import change_settings
 from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
@@ -31,7 +31,7 @@ def get_pixabay_video(query, video_type):
 
     orientation = 'horizontal' if video_type == 'long' else 'vertical'
     
-    # 👈 FIX: Try the title, then fallback to guaranteed video searches
+    # Try the title, then fallback to guaranteed video searches
     search_terms = [" ".join(query.split()[:2]), "cinematic background", "abstract background", "dark motion"]
     
     for term in search_terms:
@@ -122,7 +122,8 @@ def generate_lesson_content(lesson_title):
 
     return {
         "long_form_slides": slides,
-        "short_form_highlight": " ".join([s["content"] for s in slides]),
+        # This reads the ENTIRE story for the Short
+        "short_form_highlight": " ".join([s["content"] for s in slides]), 
         "video_title": metadata.get("video_title", lesson_title),
         "description": metadata.get("description", "Enjoy!"),
         "hashtags": raw_tags
@@ -132,7 +133,7 @@ def generate_visuals(*args, **kwargs):
     pass
 
 def create_video(video_paths, audio_paths, output_path, video_type, slide_texts):
-    print(f"🎬 Creating {video_type} video with MOVING backgrounds...")
+    print(f"🎬 Creating {video_type} video with MOVING backgrounds (No Captions)...")
     try:
         clips = []
         width, height = (1920, 1080) if video_type == 'long' else (1080, 1920)
@@ -152,28 +153,8 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
                 # Fallback to dark grey, not pitch black
                 bg_clip = ColorClip(size=(width, height), color=(20, 20, 20), duration=duration)
 
-            # 👈 FIX: ONLY add captions to Shorts, not the long video
-            if video_type == 'short':
-                caption_text = slide_texts[i] if i < len(slide_texts) else ""
-                if caption_text:
-                    txt_clip = TextClip(
-                        caption_text,
-                        fontsize=70,
-                        color='white',
-                        font=str(FONT_FILE),
-                        stroke_color='black',
-                        stroke_width=4,
-                        size=(width * 0.85, None),
-                        method='caption',
-                        align='center'
-                    ).set_position(('center', 0.75), relative=True).set_duration(duration)
-                    final_clip = CompositeVideoClip([bg_clip, txt_clip])
-                else:
-                    final_clip = bg_clip
-            else:
-                final_clip = bg_clip
-
-            final_clip = final_clip.set_audio(audio_clip)
+            # 👈 CAPTIONS REMOVED HERE (Just the video + audio)
+            final_clip = bg_clip.set_audio(audio_clip)
             clips.append(final_clip)
 
             if vid_path and os.path.exists(vid_path):
