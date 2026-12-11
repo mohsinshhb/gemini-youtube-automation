@@ -119,13 +119,44 @@ def generate_lesson_content(lesson_title):
         lines = block.split("\n")
         slides.append({"title": lines[0].strip(), "content": " ".join(lines[1:]).strip()})
 
-    try:
-        client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
-        prompt = f"Generate YouTube metadata for this story. Return JSON only with keys: video_title, description, hashtags.\n\n{raw_text[:2000]}"
-        response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
-        metadata = json.loads(response.text.strip().replace("```json", "").replace("```", ""))
-    except Exception:
-        metadata = {}
+    metadata = {}
+    max_retries = 3
+    
+    # 👈 UPGRADE: Retry loop for Gemini to guarantee good metadata
+    for attempt in range(max_retries):
+        try:
+            client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+            prompt = f"""
+            You are a viral YouTube Shorts expert. Read the following story and generate metadata.
+            Return ONLY a valid JSON object with exactly these three keys:
+            "video_title": A very clickbait, dramatic title under 70 characters. (e.g., "AITA for eating her lunch?!" or "My Roommate Lost His Mind!")
+            "description": A 2-3 sentence engaging summary of the drama, ending with a question to force people to comment (e.g., "Who is the jerk here? Tell me in the comments!").
+            "hashtags": A single string of 4-5 relevant hashtags (e.g., "#AITA #RedditStories #Drama #Roommate").
+
+            STORY:
+            {raw_text[:2000]}
+            """
+            response = client.models.generate_content(model='gemini-4-hydrogen', contents=prompt)
+            text_response = response.text.strip().replace("```json", "").replace("```", "").strip()
+            
+            # Parse the JSON
+            parsed = json.loads(text_response)
+            if "video_title" in parsed and "description" in parsed:
+                metadata = parsed
+                print("✅ Successfully generated viral metadata!")
+                break
+        except Exception as e:
+            print(f"⚠️ Gemini metadata attempt {attempt+1} failed: {e}")
+            time.sleep(3) # Wait 3 seconds before trying again
+
+    # Fallback if all 3 attempts fail
+    if not metadata:
+        print("❌ Gemini failed all attempts. Using default metadata.")
+        metadata = {
+            "video_title": lesson_title,
+            "description": "What do you think about this story? Let me know in the comments!",
+            "hashtags": "#Story #Drama #AITA"
+        }
 
     raw_tags = metadata.get("hashtags", "#Story")
     if isinstance(raw_tags, list): raw_tags = " ".join(raw_tags)
