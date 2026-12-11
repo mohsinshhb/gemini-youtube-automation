@@ -1,5 +1,5 @@
 # FILE: src/generator.py
-# FIXED: Removed buggy TextClip bg_color, added manual background box.
+# ULTIMATE FIX: Replaced buggy TextClip with PIL Image generation.
 
 import os
 os.environ["IMAGEIO_FFMPEG_EXE"] = "/usr/bin/ffmpeg"
@@ -9,10 +9,11 @@ import random
 import requests
 import asyncio
 import edge_tts
+import numpy as np
 from google import genai
-from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, vfx, CompositeVideoClip, TextClip, ColorClip
+from moviepy.editor import VideoFileClip, AudioFileClip, concatenate_videoclips, vfx, CompositeVideoClip, ImageClip, ColorClip
 from moviepy.config import change_settings
-from PIL import ImageFont
+from PIL import Image, ImageDraw, ImageFont
 from pathlib import Path
 from pydub import AudioSegment
 from gtts import gTTS
@@ -122,8 +123,53 @@ def generate_lesson_content(lesson_title):
         "hashtags": str(raw_tags)
     }
 
+# 👈 NEW FUNCTION: Draws text onto an image using PIL to avoid MoviePy bugs
+def create_caption_image(text, width, font_path, fontsize=75):
+    try:
+        font = ImageFont.truetype(str(font_path), fontsize)
+    except:
+        try:
+            font = ImageFont.load_default(size=fontsize)
+        except:
+            font = ImageFont.load_default()
+
+    # Wrap text
+    words = text.split()
+    lines = []
+    current_line = ""
+    dummy_img = Image.new('RGBA', (1, 1))
+    draw = ImageDraw.Draw(dummy_img)
+
+    for word in words:
+        test_line = f"{current_line} {word}".strip()
+        bbox = draw.textbbox((0, 0), test_line, font=font)
+        if bbox[2] - bbox[0] <= (width * 0.85):
+            current_line = test_line
+        else:
+            if current_line: lines.append(current_line)
+            current_line = word
+    if current_line: lines.append(current_line)
+
+    # Calculate image height based on lines
+    line_height = font.getbbox("A")[3] + 20
+    total_height = len(lines) * line_height + 40
+    img_width = int(width * 0.85)
+
+    # Create image with black background
+    img = Image.new('RGBA', (img_width, total_height), (0, 0, 0, 200))
+    draw = ImageDraw.Draw(img)
+
+    y = 20
+    for line in lines:
+        bbox = draw.textbbox((0, 0), line, font=font)
+        x = (img_width - (bbox[2] - bbox[0])) / 2
+        draw.text((x, y), line, font=font, fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
+        y += line_height
+
+    return np.array(img)
+
 def create_video(video_paths, audio_paths, output_path, video_type, slide_texts):
-    print(f"🎬 Creating fast-paced {video_type} video with Word-by-Word text...")
+    print(f"🎬 Creating fast-paced {video_type} video...")
     clips = []
     width, height = 1080, 1920 
 
@@ -154,36 +200,15 @@ def create_video(video_paths, audio_paths, output_path, video_type, slide_texts)
             for j, chunk in enumerate(chunks):
                 if chunk.strip():
                     try:
-                        # 👈 FIX 1: Cast size to integer and REMOVE bg_color
-                        txt_clip = TextClip(
-                            chunk, 
-                            fontsize=75,
-                            color='white', 
-                            font=str(FONT_FILE),
-                            stroke_color='black', 
-                            stroke_width=3, 
-                            size=(int(width * 0.85), None),
-                            method='caption', 
-                            align='center'
-                        )
+                        # 👈 Use the new PIL image function
+                        img_array = create_caption_image(chunk, width, FONT_FILE, 75)
+                        txt_clip = ImageClip(img_array)
                         
-                        if txt_clip.w > 0 and txt_clip.h > 0:
-                            # 👈 FIX 2: Create a manual black background box
-                            box_clip = ColorClip(
-                                size=(txt_clip.w + 40, txt_clip.h + 30), 
-                                color=(0,0,0)
-                            ).set_opacity(0.7) # 70% opaque black
-                            
-                            pos = ('center', 0.65)
-                            txt_clip = txt_clip.set_position(pos, relative=True)
-                            box_clip = box_clip.set_position(pos, relative=True)
-                            
-                            # Combine the box and the text
-                            chunk_clip = CompositeVideoClip([box_clip, txt_clip])
-                            chunk_clip = chunk_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
-                            text_clips.append(chunk_clip)
+                        txt_clip = txt_clip.set_start(j * time_per_chunk).set_duration(time_per_chunk)
+                        txt_clip = txt_clip.set_position(('center', 0.65), relative=True)
+                        text_clips.append(txt_clip)
                     except Exception as e:
-                        print(f"  ⚠️ Skipped word chunk due to error: {e}")
+                        print(f"  ⚠️ Skipped chunk: {e}")
             
             final_clip = CompositeVideoClip([bg_clip] + text_clips)
         else:
