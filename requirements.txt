@@ -7,15 +7,16 @@ google-auth-oauthlib
 # Text-to-Speech and Video Editing
 gTTS
 moviepy==1.0.3
+edge-tts>=6.1.0
 
-# For Pexels API
+# For APIs
 requests
 
-# For image processing (e.g., slides, thumbnails)
+# For image processing
 Pillow==9.5.0
 
-# ✅ For MP3 to WAV conversion
+# For MP3 to WAV conversion
 pydub
-edge-tts>=6.1.0
-piper-tts
-piper-phonemize
+
+# For updated FFmpeg
+imageio-ffmpeg>=0.5.1
